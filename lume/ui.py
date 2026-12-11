@@ -306,6 +306,13 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
 
     def build_settings(self):
         page=self.page('设置','文本识别、字体与输出选项')
+        update_row=QHBoxLayout()
+        update_row.addWidget(label('当前版本 v'+__version__,'Section'))
+        self.update_status=label('','Muted',True)
+        update_row.addWidget(self.update_status,1)
+        self.updates_button=button('检测更新',self.check_updates)
+        update_row.addWidget(self.updates_button)
+        page.addLayout(update_row)
         scroll=QScrollArea()
         scroll.setWidgetResizable(True)
         panel,layout=card()
@@ -331,6 +338,12 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.chapter_pattern=QLineEdit(self.config['layout'].get('chapter_pattern',''))
         self.chapter_pattern.setPlaceholderText('留空自动识别中文章节、卷、Chapter 等')
         form.addRow('自定义章节正则',self.chapter_pattern)
+        self.pdf_mode=QComboBox()
+        for title,value in (('自动：复杂页面保留原貌','auto'),('文字重排：应用字体与段落设置','reflow'),('保留原页：全部按图片导入','pages')):
+            self.pdf_mode.addItem(title,value)
+        self.pdf_mode.setCurrentIndex(max(0,self.pdf_mode.findData(self.config['layout'].get('pdf_mode','auto'))))
+        form.addRow('PDF 导入方式',self.pdf_mode)
+        form.addRow('',label('原页图片保留图表和位置；图片内文字不应用字体、缩进和行距。','Muted',True))
         self.pdf_margin=QDoubleSpinBox()
         self.pdf_margin.setRange(8,50)
         self.pdf_margin.setSuffix(' pt')
@@ -367,6 +380,27 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         layout.addWidget(label('Lume Reader '+__version__+' · AGPL-3.0-only\nCopyright © 2026 Lume Reader contributors.\n按开源协议提供源代码，软件不提供担保。','Muted',True))
         scroll.setWidget(panel)
         page.addWidget(scroll,1)
+
+    def check_updates(self):
+        from .updates import fetch_latest_release
+        self.updates_button.setEnabled(False)
+        self.update_status.setText('正在连接 GitHub…')
+        self.task(lambda progress:fetch_latest_release(),self.update_checked,self.update_check_failed)
+
+    def update_checked(self,release):
+        self.updates_button.setEnabled(True)
+        if release.newer_than(__version__):
+            from .ui_updates import ReleaseDialog
+            self.update_status.setText(f'发现新版本 {release.tag}')
+            dialog=ReleaseDialog(release,self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.open()
+        else:
+            self.update_status.setText(f'暂无更新，最新正式版为 {release.tag}。')
+
+    def update_check_failed(self,message):
+        self.updates_button.setEnabled(True)
+        self.update_status.setText(message)
 
     def show_document(self,filename):
         dialog=QDialog(self)
@@ -410,7 +444,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         if hasattr(self,'encoding'):
             data.update(encoding=self.encoding.currentData(),join_lines=self.join_lines.isChecked(),
                         chapter_pattern=self.chapter_pattern.text().strip(),margin=self.pdf_margin.value(),
-                        kfx_mode=self.kfx_mode.currentData())
+                        kfx_mode=self.kfx_mode.currentData(),pdf_mode=self.pdf_mode.currentData())
         return Layout(**data)
 
     def apply_layout(self,data):
@@ -749,8 +783,13 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
             status=f"完成 · {result['seconds']:.1f}s"
         self.queue.item(row,3).setText(status)
         self.queue.item(row,3).setToolTip(result['output']+'\n'+result.get('send_error',result.get('device_path','')))
-        if result.get('operation')!='send' or not any(r['output']==result['output'] for r in self.history):
-            self.remember_result(result)
+        if result.get('operation')=='send':
+            previous=next((r for r in self.history if r['output']==result['output']),None)
+            if previous:
+                result={**previous,'device_path':result['device_path'],
+                        'transfer_warnings':result.get('transfer_warnings',[])}
+                result.pop('send_error',None)
+        self.remember_result(result)
 
     def job_failure(self,row,message):
         self._batch_errors[row]=message
@@ -787,7 +826,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.history_table.blockSignals(True)
         self.history_table.setRowCount(len(self.history))
         for row,r in enumerate(self.history):
-            mode='直接发送' if r.get('operation')=='send' else '转换并发送' if r.get('device_path') else '转换'
+            mode=('发送失败' if r.get('send_error') else '直接发送' if r.get('operation')=='send'
+                  else '转换并发送' if r.get('device_path') else '转换')
             texts=[Path(r['output']).name,mode,f"{r['seconds']:.2f} 秒",format_size(r['size']),
                    '—' if r.get('operation')=='send' else f"{r['chapters']} 节"]
             for col,text in enumerate(texts):
@@ -867,8 +907,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.history_delete_button.setEnabled(bool(rows) and not self._batch_busy and not self._device_busy)
         r=self.selected_result()
         if r:
-            warnings=[message.replace('KFX 采用独立开源编码器；','') for message in r.get('warnings',[])]
-            self.notes.setPlainText(r['output']+'\n\n'+'\n'.join(warnings)+'\n'+r.get('send_error',r.get('device_path','')))
+            from .result_details import result_details
+            self.notes.setPlainText(result_details(r))
         else: self.notes.clear()
         self.update_actions()
 
@@ -897,7 +937,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
             self.runner.cancel()
             if self.runner.process: self.runner.process.waitForFinished(3000)
         if self.tasks:
-            QMessageBox.information(self,'后台任务进行中','请等待设备检测或发送完成后再退出。')
+            QMessageBox.information(self,'后台任务进行中','请等待后台任务完成后再退出。')
             event.ignore()
             return
         self.device_timer.stop()

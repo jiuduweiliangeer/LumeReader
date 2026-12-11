@@ -48,13 +48,13 @@ def scan_devices():
         from .wpd import scan
         for d in scan():
             from .presets import identify_model
-            devices.append(Device(d['name'],'mtp',json.dumps(d), 'MTP · 已连接',identify_model(d['name'],d.get('serial',''))))
+            devices.append(Device(d['name'],'mtp',json.dumps(d), 'MTP · 已连接',d.get('model') or identify_model(d['name'],d.get('serial',''))))
     except Exception as exc:
         if not devices:
             raise ConversionError('MTP 检测失败：'+str(exc)) from exc
     return devices
 
-def send_file(source,device,progress=None):
+def send_file(source,device,progress=None,*,detailed=False):
     source=Path(source).resolve()
     if not source.is_file():
         raise ConversionError('要发送的文件不存在。')
@@ -63,7 +63,20 @@ def send_file(source,device,progress=None):
         raise ConversionError('USB 不直接读取 EPUB/HTML/FB2。请转换为 KFX/AZW3，或用 Send to Kindle 上传 EPUB。')
     progress=progress or (lambda text:None)
     from .covers import thumbnail_for
-    thumbnail=thumbnail_for(source)
+    warnings=[]
+    try:
+        thumbnail=thumbnail_for(source)
+    except Exception as exc:
+        thumbnail=None
+        warnings.append('封面缩略图读取失败：'+str(exc))
+    def finish(result):
+        warnings[:0]=result.get('warnings',[])
+        result['warnings']=warnings
+        try:
+            record_send(source,device,result)
+        except Exception as exc:
+            warnings.append('书籍已发送，但本地传输记录保存失败：'+str(exc))
+        return result if detailed else result['path']
     if device.kind=='mtp':
         from .wpd import upload
         info=json.loads(device.path)
@@ -75,10 +88,8 @@ def send_file(source,device,progress=None):
                 result['cover']=upload_thumbnail(info['id'],info['storage'],*thumbnail)
         except Exception as exc:
             result['cover_error']=str(exc)
-            record_send(source,device,result)
-            raise ConversionError('书籍已发送并校验，但封面同步失败：'+str(exc)) from exc
-        record_send(source,device,result)
-        return result['path']
+            warnings.append('书籍已发送并校验；书架封面同步失败：'+str(exc))
+        return finish(result)
     folder=Path(device.path)
     if device.kind!='usb' or not folder.is_dir():
         raise ConversionError('USB 目录不可用。MTP 设备请使用资源管理器或 Send to Kindle。')
@@ -111,10 +122,8 @@ def send_file(source,device,progress=None):
                 result['cover']=store_usb_cover(folder,target,thumbnail,result['sha256'])
             except Exception as exc:
                 result['cover_error']=str(exc)
-                record_send(source,device,result)
-                raise ConversionError('书籍已发送，但封面同步失败：'+str(exc)) from exc
-        record_send(source,device,result)
-        return str(target)
+                warnings.append('书籍已发送并校验；书架封面同步失败：'+str(exc))
+        return finish(result)
     except BaseException:
         if partial.exists():
             partial.unlink()

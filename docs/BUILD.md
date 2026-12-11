@@ -30,7 +30,7 @@ $env:LUME_BUNDLE_KINDLEGEN = (Resolve-Path '.\tools\kindlegen.exe').Path
 
 - `dist/LumeReader/LumeReader.exe`：GUI。
 - `dist/LumeReader/LumeWorker.exe`：后台转换与命令行入口，不能单独拆走。
-- `release/LumeReader-1.1.0-Setup-x64.exe`：包含 KindleGen 的安装包。
+- `release/LumeReader-1.2.0-Setup-x64.exe`：包含 KindleGen 的安装包。
 
 采用目录式 EXE 由 Inno 安装，避免每次启动重复解压。最终用户不需要 Python 开发环境。
 
@@ -51,6 +51,6 @@ dist\LumeReader\LumeWorker.exe --convert examples\阅读示例.txt --to azw3 --o
 
 设置 `LUME_VERIFY_EXE` 指向打包的 LumeWorker.exe、`LUME_VERIFY_BUNDLED_KINDLEGEN=1`，运行 `packaging/verify_bundle.py`，可检查内置组件和跨格式转换。脚本清理外部 KINDLEGEN 环境变量及 PATH，核对组件来源和哈希。字体通过 `LUME_TEST_FONT` 指定。
 
-发布包含版本 tag、安装包、对应源码和 `SHA256SUMS-1.1.0.txt`。修改版本时同步 lume/__init__.py、packaging/version_info.txt 和 Inno AppVersion。
+发布包含版本 tag、安装包、对应源码和 `SHA256SUMS-1.2.0.txt`。修改版本时同步 lume/__init__.py、packaging/version_info.txt 和 Inno AppVersion。
 
 许可和源码链接见 [DEPENDENCIES.md](DEPENDENCIES.md)。用户小说、个人设置、备份、缓存和私人字体不属于发布内容。

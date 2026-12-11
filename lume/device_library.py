@@ -192,12 +192,18 @@ def export_books(device,books,destination,progress=None):
     return records
 
 def remove_books(device,books,backup_dir,progress=None):
-    """Back up every selection before deleting individual book files, never folders."""
+    """Pass a backup directory for verified backups, or explicitly pass None to skip them."""
+    if device.kind not in ('usb','mtp'):
+        raise ConversionError('不支持的设备连接。')
     progress=progress or (lambda text:None)
-    records=export_books(device,books,backup_dir,progress)
-    manifest=Path(backup_dir)/'backup.json'
+    books=list(books)
+    backing_up=backup_dir is not None
+    records=export_books(device,books,backup_dir,progress) if backing_up and books else []
     receipt={'device':device.name,'device_key':device_key(device),'files':records,'removed':[]}
     def save_receipt():
+        if not backing_up or not books:
+            return
+        manifest=Path(backup_dir)/'backup.json'
         temp=manifest.with_suffix('.json.part')
         temp.write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8')
         temp.replace(manifest)
@@ -205,7 +211,7 @@ def remove_books(device,books,backup_dir,progress=None):
     def removed(book):
         receipt['removed'].append(book.path)
         save_receipt()
-        progress(f'已移除 {book.name} · 本地备份已保留')
+        progress(f'已移除 {book.name}')
     try:
         if device.kind=='mtp':
             from .wpd import Session
@@ -213,12 +219,13 @@ def remove_books(device,books,backup_dir,progress=None):
             with Session() as session:
                 content=session.open(info['id'])
                 _,folder=session.documents(content,info['storage'])
-                for book,record in zip(books,records):
+                for index,book in enumerate(books):
                     item=_mtp_validate(session,content,folder,book)
-                    value=hashlib.sha256()
-                    for block in _mtp_chunks(session,content,item): value.update(block)
-                    if value.hexdigest()!=record['sha256']:
-                        raise ConversionError('设备书籍已变化，停止删除。')
+                    if backing_up:
+                        value=hashlib.sha256()
+                        for block in _mtp_chunks(session,content,item): value.update(block)
+                        if value.hexdigest()!=records[index]['sha256']:
+                            raise ConversionError('设备书籍已变化，停止删除。')
                     collection=session.create(session.types.PortableDevicePropVariantCollection,
                                               session.port.IPortableDevicePropVariantCollection)
                     prop=session.port.tag_inner_PROPVARIANT()
@@ -236,14 +243,17 @@ def remove_books(device,books,backup_dir,progress=None):
                     else:
                         raise ConversionError('Kindle 未确认删除，请刷新书架查看。')
         else:
-            for book,record in zip(books,records):
+            for index,book in enumerate(books):
                 path=_usb_path(device,book)
-                if digest(path)!=record['sha256']:
+                if backing_up and digest(path)!=records[index]['sha256']:
                     raise ConversionError('设备书籍已变化，停止删除。')
                 path.unlink()
                 removed(book)
     except Exception as exc:
-        raise ConversionError(f'{exc}\n已移除 {len(receipt["removed"])} 本；备份位于 {backup_dir}') from exc
+        message=f'{exc}\n已移除 {len(receipt["removed"])} 本。'
+        if backing_up:
+            message+=f'备份位于 {backup_dir}'
+        raise ConversionError(message) from exc
     return receipt
 
 

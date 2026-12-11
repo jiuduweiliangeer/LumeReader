@@ -8,6 +8,7 @@ import ctypes
 import hashlib
 import io
 import os
+import re
 from pathlib import Path
 import threading
 from .model import ConversionError
@@ -55,15 +56,20 @@ class Session:
             raise ConversionError('Kindle 已断开，请重新连接并刷新设备。')
         dev=self.create(self.port.PortableDevice,self.port.IPortableDevice)
         client=self.values()
+        group='{204D9F0C-2292-4080-9F42-40664E70F859}'
+        client.SetStringValue(self.key(2,group),'LumeReader')
+        # WPD's documented client QoS, not an elevated Windows token.
+        client.SetUnsignedIntegerValue(self.key(8,group),0x20000)
         dev.Open(device_id,client)
         self.devices.append(dev)
         return dev.Content()
 
     def item(self,content,object_id):
         props=content.Properties().GetValues(object_id,None)
-        def string(n,default=''):
-            try: return str(props.GetStringValue(self.key(n)))
-            except self.com.COMError: return default
+        def string(n,group=None):
+            key=self.key(n,group) if group else self.key(n)
+            try: return str(props.GetStringValue(key) or '')
+            except self.com.COMError: return ''
         def integer(n,default=0):
             try: return int(props.GetUnsignedLargeIntegerValue(self.key(n)))
             except self.com.COMError: return default
@@ -71,8 +77,18 @@ class Session:
             content_type=str(props.GetGuidValue(self.key(7))).upper()
         except self.com.COMError:
             content_type=''
-        return {'id':object_id,'name':string(12) or string(4),'size':integer(11),
+        item={'id':object_id,'name':string(12) or string(4),'size':integer(11),
                 'parent':string(3),'is_folder':content_type=='{27E2E392-A111-48E0-AB0C-E17705A05F85}'}
+
+        if object_id=='DEVICE':
+            # Some MTP devices expose only a generic friendly name.
+            from .presets import identify_model
+            device_properties='{26D4979A-E643-4626-9E2B-736DC0C92FDC}'
+            serial=string(9,device_properties)
+            item['model']=(identify_model('',serial)
+                           or identify_model(string(8,device_properties))
+                           or identify_model(item['name']))
+        return item
 
     def children(self,content,parent='DEVICE'):
         enum=content.EnumObjects(0,parent,None)
@@ -105,12 +121,40 @@ def scan():
         for device_id in session.kindle_ids():
             content=session.open(device_id)
             root=session.item(content,'DEVICE')
+            model=root.get('model','')
+            if not model:
+                # Some MTP drivers expose the hardware serial only in the USB interface path.
+                match=re.search(r'usb#vid_1949&[^#]+#([a-z0-9]{16})#',device_id,re.I)
+                if match:
+                    from .presets import identify_model
+                    model=identify_model('',match.group(1))
             storage,folder=session.documents(content)
             result.append({'name':root['name'] or 'Kindle','id':device_id,
-                           'storage':storage['id'],'folder':folder['id']})
+                           'storage':storage['id'],'folder':folder['id'],'model':model})
     return result
 
+def transfer_error(exc,stage):
+    code=getattr(exc,'hresult',None)
+    if code is None and exc.args and isinstance(exc.args[0],int):code=exc.args[0]
+    detail=f'0x{code & 0xffffffff:08X}' if code is not None else str(exc)
+    return ConversionError(f'Kindle 发送未完成：{stage}（{detail}）。\n'
+        '设备未确认文件保存。请解锁 Kindle、重新连接 USB 后，从已完成列表直接重发，无需重新转换。')
+
+
 def upload(source,device_id,storage_id,progress=None):
+    stage='连接设备'
+    def report(message):
+        nonlocal stage
+        stage=message
+        if progress:progress(message)
+    try:
+        return _upload(source,device_id,storage_id,report)
+    except ConversionError:raise
+    except Exception as exc:
+        raise transfer_error(exc,stage) from exc
+
+
+def _upload(source,device_id,storage_id,progress):
     """Create a new object, commit, then read it back and compare SHA-256."""
     source=Path(source)
     progress=progress or (lambda message:None)
@@ -138,6 +182,7 @@ def upload(source,device_id,storage_id,progress=None):
         props.SetStringValue(session.key(12),name)
         props.SetUnsignedLargeIntegerValue(session.key(11),size)
         optimal=ctypes.pointer(ctypes.c_ulong())
+        progress('创建 Kindle 文件')
         stream,_,_=content.CreateObjectWithPropertiesAndData(props,optimal,ctypes.POINTER(ctypes.c_wchar_p)())
         blocksize=max(4096,min(optimal.contents.value or 65536,1024**2))
         expected=hashlib.sha256()
@@ -154,6 +199,7 @@ def upload(source,device_id,storage_id,progress=None):
                     copied+=count
                     expected.update(block)
                     progress(f'MTP 写入 · {copied/max(size,1):.0%}')
+            progress('提交文件到 Kindle')
             stream.Commit(0)
         except BaseException:
             try: stream.Revert()
@@ -161,6 +207,7 @@ def upload(source,device_id,storage_id,progress=None):
             raise
         finally:
             stream=None
+        progress('确认 Kindle 文件大小')
         stored=next((x for x in session.children(content,folder['id']) if x['name']==name),None)
         if not stored or stored['size']!=size:
             raise ConversionError('设备写入后大小不符，未标记发送成功。')

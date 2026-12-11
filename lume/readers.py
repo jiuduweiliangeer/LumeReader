@@ -261,51 +261,9 @@ def read_html(path, layout, ctx):
     return book
 
 def read_pdf(path, layout, ctx):
-    import pymupdf
-    doc = pymupdf.open(path)
-    if doc.needs_pass:
-        doc.close()
-        raise ConversionError('PDF 已加密，请先提供可读取的 PDF。')
-    book = Book(doc.metadata.get('title') or Path(path).stem,doc.metadata.get('author') or '佚名')
-    scanned = 0
-    page_toc = {}
-    for level,title,page in doc.get_toc():
-        page_toc.setdefault(page,[]).append((level,title))
-    try:
-        for i,page in enumerate(doc):
-            ctx.update(5+15*i/max(len(doc),1),f'提取 PDF · {i+1}/{len(doc)} 页')
-            title = page_toc.get(i+1,[(1,f'第 {i+1} 页')])[0][1]
-            blocks = page.get_text('blocks',sort=True)
-            text_blocks = [b[4].strip() for b in blocks if b[6] == 0 and b[4].strip()]
-            if not text_blocks:
-                scanned += 1
-                image = page.get_pixmap(matrix=pymupdf.Matrix(1.5,1.5),alpha=False)
-                href = f'assets/page{i+1:05d}.png'
-                book.resources[href] = Resource(href,image.tobytes('png'),'image/png')
-                body = '<img src="../'+href+'" alt="'+escape(title)+'"/>'
-            else:
-                parts = []
-                mixed = page.get_text('dict',sort=True)['blocks']
-                for index,block in enumerate(mixed):
-                    if block['type']==1:
-                        href=f'assets/page{i+1:05d}-image{index}.{block["ext"]}'
-                        book.resources[href]=Resource(href,block['image'],mime(href))
-                        parts.append('<p><img src="../'+href+'"/></p>')
-                        continue
-                    lines=[''.join(span['text'] for span in line['spans']) for line in block.get('lines',[])]
-                    value = ''
-                    for line in lines:
-                        sep = ' ' if value[-1:].isascii() and line[:1].isascii() else ''
-                        value += (sep if value else '')+line.strip()
-                    if value.strip(): parts.append('<p>'+escape(value)+'</p>')
-                body = '\n'.join(parts)
-            book.add_chapter(title,body)
-        if scanned:
-            book.warnings.append(f'{scanned} 页没有文本层，已按图片保留；未执行 OCR，图片内文字无法缩进。')
-        book.warnings.append('PDF 按文本块提取后重排；多栏、公式和复杂表格请检查输出。')
-        return book
-    finally:
-        doc.close()
+    from .pdf_import import read_pdf as load_pdf
+    return load_pdf(path,layout,ctx)
+
 
 def read_docx(path, layout, ctx):
     book = Book(Path(path).stem)

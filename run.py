@@ -73,10 +73,10 @@ def main():
                     context.check()
                     emit('progress',percent=50,text=text)
                 with contextlib.redirect_stdout(sys.stderr):
-                    device_path=send_file(source,Device(**job['send_to']),direct_progress)
+                    receipt=send_file(source,Device(**job['send_to']),direct_progress,detailed=True)
                 result={'source':str(source),'output':str(source),'title':source.stem,'chapters':0,
                         'seconds':time.perf_counter()-started,'size':source.stat().st_size,'warnings':[],
-                        'device_path':device_path,'operation':'send'}
+                        'device_path':receipt['path'],'transfer_warnings':receipt['warnings'],'operation':'send'}
                 emit('done',result=result)
                 return 0
             layout=Layout(**job.get('layout',{}))
@@ -96,10 +96,13 @@ def main():
                 try:
                     context.check()
                     with contextlib.redirect_stdout(sys.stderr):
-                        result['device_path']=send_file(result['output'],Device(**job['send_to']),transfer_progress)
+                        receipt=send_file(result['output'],Device(**job['send_to']),transfer_progress,detailed=True)
+                        result['device_path']=receipt['path']
+                        result['transfer_warnings']=receipt['warnings']
                     emit('progress',percent=100,text='转换并发送完成')
                 except Exception as exc:
                     result['send_error']=str(exc)
+                    traceback.print_exc(file=sys.stderr)
             emit('done',result=result)
             return 0
         except Exception as exc:

@@ -28,9 +28,12 @@ class Layout:
     chapter_pattern: str = ''
     kfx_mode: str = 'auto'
     screen_profile: str = 'paperwhite6'
+    pdf_mode: str = 'auto'
 
     def validate(self):
         from .presets import PRESETS
+        if self.pdf_mode not in ('auto','reflow','pages'):
+            raise ConversionError('无效的 PDF 导入方式。')
         if self.screen_profile not in PRESETS:
             raise ConversionError('无效的阅读预设。')
         if self.kfx_mode not in ('auto', 'personal', 'legacy'):
@@ -97,6 +100,7 @@ class Book:
     warnings: list[str] = field(default_factory=list)
     embedded_font: bytes = b''
     font_family: str = ''
+    font_fallbacks: list[tuple[str,str]] = field(default_factory=list)
     cover_href: str = ''
     device_asin: str = ''
     device_cdetype: str = 'PDOC'

@@ -222,6 +222,9 @@ def write_kfx(book,path,layout,ctx):
         faces.append(Face('lumeembedded',400,False,book.embedded_font,'LumeEmbedded','resource/lume_font'))
     if not faces:
         faces=source_font_faces(book)
+    for family,href in book.font_fallbacks:
+        resource=book.resources[href]
+        faces.append(Face(family.lower(),400,False,resource.data,family,'resource/'+family.lower()))
     generator=NativeKFXGenerator()
     # Older USB Kindles need EBOK plus an uploaded library thumbnail.
     # Modern MTP firmware derives library covers from personal documents.
@@ -250,7 +253,6 @@ def write_kfx(book,path,layout,ctx):
     if data[:4]!=b'CONT':
         raise ConversionError('KFX 容器验证失败。')
     Path(path).write_bytes(data)
-    book.warnings.append('Kindle 阅读设置可以覆盖书内字体和行距；复杂版式建议预览确认。')
 
 def source_font_faces(book):
     """Retain unencrypted EPUB font faces when the user has not replaced them."""

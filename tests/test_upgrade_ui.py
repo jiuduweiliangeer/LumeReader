@@ -201,3 +201,103 @@ def test_expired_compiler_setting_reports_automatic_recovery(window,tmp_path,mon
     window.compiler_changed()
     assert window._compiler_path==str(compiler)
     assert '已自动使用内置组件' in window.compiler_status.text()
+
+
+def test_pdf_import_mode_is_saved_and_used_in_conversion(window):
+    from lume.storage import load_json
+    window.pdf_mode.setCurrentIndex(window.pdf_mode.findData('pages'))
+    assert window.save_settings(notify=False)
+    assert load_json('settings.json',{})['layout']['pdf_mode']=='pages'
+    assert window.layout_for_source('test.pdf')['pdf_mode']=='pages'
+    window.preset_combo.setCurrentIndex(window.preset_combo.findData('voyage'))
+    assert window.layout_options().pdf_mode=='pages'
+
+
+def test_resending_completed_book_replaces_old_error(window,tmp_path,monkeypatch):
+    from lume.storage import load_json
+    source=tmp_path/'book.txt';source.write_text('正文',encoding='utf-8')
+    result={'source':'original.epub','output':str(source),'title':'书名','chapters':3,
+            'seconds':1.2,'size':source.stat().st_size,'warnings':['缺字提示'],
+            'send_error':'old commit error'}
+    window.remember_result(result)
+    window.history_table.item(0,0).setCheckState(Qt.CheckState.Checked)
+    assert window.history_table.item(0,1).text()=='发送失败'
+    window.device_combo.addItem('Kindle',Device('Kindle','usb',str(tmp_path)))
+    import lume.devices as devices
+    monkeypatch.setattr(devices,'send_file',lambda *a,**kw:{'path':'documents/book.txt','warnings':['cover warning']})
+    monkeypatch.setattr(window,'task',lambda fn,done,*a:done(fn(lambda text:None)))
+    window.send_history()
+    stored=load_json('history.json',[])[0]
+    assert stored['device_path']=='documents/book.txt' and 'send_error' not in stored
+    assert stored['chapters']==3 and stored['warnings']==['缺字提示']
+    assert stored['transfer_warnings']==['cover warning']
+    assert window.history_table.item(0,1).text()=='转换并发送'
+    window.history_table.selectRow(0);window.show_notes()
+    assert 'old commit error' not in window.notes.toPlainText()
+    assert 'cover warning' in window.notes.toPlainText()
+
+@pytest.mark.parametrize('choice',['备份后删除','直接删除','取消'])
+def test_device_delete_dialog_applies_choice_to_entire_selection(window,tmp_path,monkeypatch,choice):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication,QMessageBox
+    import lume.device_library as library
+    import lume.ui_library as ui
+    monkeypatch.setattr(ui,'ROOT',tmp_path)
+    documents=tmp_path/'documents';documents.mkdir()
+    for name in ('one.txt','two.txt','My Clippings.txt'):
+        (documents/name).write_text(name,encoding='utf-8')
+    device=Device('USB 测试书架','usb',str(documents))
+    books=library.list_books(device)['books']
+    monkeypatch.setattr(window,'current_device',lambda:device)
+    monkeypatch.setattr(window.library,'selected',lambda:books)
+    def run_operation(fn,message,reload):
+        assert reload
+        fn(lambda text:None)
+    monkeypatch.setattr(window,'device_operation',run_operation)
+    if choice!='备份后删除':
+        monkeypatch.setattr(library,'export_books',lambda *args:pytest.fail('unexpected backup'))
+    def choose():
+        dialog=QApplication.activeModalWidget()
+        next(b for b in dialog.buttons() if b.text()==choice).click()
+    QTimer.singleShot(0,choose)
+    window.remove_selection()
+    assert all((documents/b.name).exists()==(choice=='取消') for b in books)
+    assert (documents/'My Clippings.txt').is_file()
+    backups=tmp_path/'data'/'device-backups'
+    assert backups.exists()==(choice=='备份后删除')
+    if backups.exists():
+        assert len(list(backups.rglob('backup.json')))==1
+        assert {p.read_text() for p in backups.rglob('*.txt')}=={'one.txt','two.txt'}
+
+
+def test_update_check_retry_current_and_new_release(window, monkeypatch):
+    from lume import __version__, updates
+    from lume.ui_updates import ReleaseDialog
+    from PyQt6.QtWidgets import QPushButton
+    from PyQt6.QtGui import QDesktopServices
+    calls = []
+    def task(fn, done, failed):
+        assert not window.updates_button.isEnabled()
+        try:
+            done(fn(None))
+        except ValueError as exc:
+            failed(str(exc))
+    monkeypatch.setattr(window, 'task', task)
+    def offline():
+        raise ValueError('无法连接 GitHub，请检查网络后重试。')
+    monkeypatch.setattr(updates, 'fetch_latest_release', offline)
+    window.updates_button.click()
+    assert '检查网络' in window.update_status.text() and window.updates_button.isEnabled()
+    monkeypatch.setattr(updates, 'fetch_latest_release', lambda: updates.Release('v'+__version__, ''))
+    window.updates_button.click()
+    assert '暂无更新' in window.update_status.text()
+    url = updates.RELEASES + '/download/v9.0.0/LumeReader-9.0.0-Setup-x64.exe'
+    release = updates.Release('v9.0.0', '## 新版说明\n\n可以选择是否备份', url)
+    monkeypatch.setattr(updates, 'fetch_latest_release', lambda: release)
+    monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: calls.append(url.toString()))
+    window.updates_button.click()
+    dialog = window.findChild(ReleaseDialog)
+    assert '可以选择是否备份' in dialog.notes.toPlainText()
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == '下载安装包').click()
+    assert calls == [url]
+    dialog.close()

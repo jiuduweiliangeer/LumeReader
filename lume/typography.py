@@ -147,10 +147,9 @@ def embed_font(book, layout, chars, cache_dir, ctx):
         raise ConversionError(f'无法读取字体：{path.name}。请选择单个 TTF/OTF 文件。') from exc
     try:
         cmap = font.getBestCmap() or {}
-        needed = {ord(c) for c in chars if not c.isspace()}
+        from .font_fallbacks import required_codepoints
+        needed = required_codepoints(chars)
         missing = needed - set(cmap)
-        if missing:
-            book.warnings.append(f'字体「{path.stem}」缺少 {len(missing)} 个字符，阅读器可能对这些字符使用回退字体。')
         book.font_family = next((n.toUnicode() for n in font['name'].names if n.nameID in (16,1)),path.stem)
         ctx.check()
         from .fonts import allow_subset
@@ -181,12 +180,17 @@ def embed_font(book, layout, chars, cache_dir, ctx):
     suffix = '.otf' if data[:4] == b'OTTO' else '.ttf'
     href = 'fonts/selected'+suffix
     book.resources[href] = Resource(href,data,'font/otf' if suffix == '.otf' else 'font/ttf')
+    if missing:
+        from .font_fallbacks import add_fallbacks
+        add_fallbacks(book,missing,path,cache_dir,ctx)
 
 def stylesheet(layout, book):
     family = "font-family: LumeEmbedded, serif;" if book.embedded_font else ""
     font = next((r for r in book.resources.values() if r.href.startswith('fonts/selected')),None)
     face = ('@font-face { font-family: "LumeEmbedded"; font-style: normal; font-weight: normal; '
             'src: url("../'+font.href+'"); }\n') if font else ''
+    for fallback_family,href in book.font_fallbacks:
+        face+=f'@font-face {{font-family: "{fallback_family}";src: url("../{href}");}}\n'
     return face + f'''
 html {{ font-size: 100%; }}
 body {{ {family} font-size: {layout.font_size/18:g}em; line-height: {layout.line_height:g}; margin: 0; padding: 0; }}

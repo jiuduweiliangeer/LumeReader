@@ -104,7 +104,8 @@ class QueueRunner(QObject):
         self.errors()
         logs=ROOT/'data'/'logs'
         logs.mkdir(parents=True,exist_ok=True)
-        (logs/(self.request.stem+'.log')).write_text(self.error_text,encoding='utf-8')
+        (logs/(self.request.stem+'.log')).write_text(self.error_text+'\n'+json.dumps(
+            {'exit_code':code,'error':self.message,'result':self.result},ensure_ascii=False,indent=2),encoding='utf-8')
         if self.result:
             self.success.emit(self.index,self.result)
         else:

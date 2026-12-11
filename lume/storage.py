@@ -23,4 +23,7 @@ def settings():
     saved = load_json('settings.json', {})
     result.update({key: value for key, value in saved.items() if key != 'layout'})
     result['layout'].update(saved.get('layout', {}))
+    # Accept settings saved by versions with screen-fitted covers.
+    result['layout'].pop('cover_profile',None)
+    result.pop('fit_kindle_cover',None)
     return result

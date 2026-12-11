@@ -122,3 +122,43 @@ def test_history_removal_backs_up_outputs_and_keeps_imported_originals(tmp_path)
     assert Path(receipt['moved'][0]['backup']).read_bytes()==b'converted bytes'
     assert source.read_bytes()==b'original bytes'
     assert not output.exists()
+
+def test_direct_mtp_delete_validates_selected_book_without_downloading(tmp_path,monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    import lume.device_library as library
+    import lume.wpd as wpd
+    pending={'id':'test-id','name':'selected.txt','size':12,'is_folder':False}
+    deleted=[]
+    class Missing(Exception):pass
+    class Collection(ctypes.Structure):
+        _fields_=[('unused',ctypes.c_int)]
+        def Add(self,value):
+            self.object_id=getattr(value,'__MIDL____MIDL_itf_PortableDeviceApi_0001_00000001').pwszVal.value
+    class Session:
+        com=SimpleNamespace(COMError=Missing)
+        types=SimpleNamespace(PortableDevicePropVariantCollection=Collection)
+        port=SimpleNamespace(IPortableDevicePropVariantCollection=Collection,
+            tag_inner_PROPVARIANT=lambda:SimpleNamespace(**{'__MIDL____MIDL_itf_PortableDeviceApi_0001_00000001':SimpleNamespace()}))
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def open(self,device_id):return self
+        def documents(self,content,storage):return {},{'id':'docs'}
+        def children(self,content,parent):return [pending]
+        def create(self,*args):return Collection()
+        def Delete(self,flags,objects,results):
+            assert flags==0
+            deleted.append(objects.object_id)
+        def item(self,content,object_id):
+            assert object_id in deleted
+            raise Missing()
+    monkeypatch.setattr(wpd,'Session',Session)
+    monkeypatch.setattr(library,'_mtp_chunks',lambda *args:pytest.fail('unexpected download'))
+    device=Device('Kindle','mtp',json.dumps({'id':'device','storage':'store'}))
+    stale=DeviceBook('old-id','selected.txt','selected.txt',12)
+    with pytest.raises(ConversionError,match='设备书籍已变化'):
+        remove_books(device,[stale],None)
+    assert not deleted
+    book=DeviceBook('test-id','selected.txt','selected.txt',12)
+    receipt=remove_books(device,[book],None)
+    assert deleted==['test-id'] and receipt['removed']==['selected.txt'] and not receipt['files']

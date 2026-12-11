@@ -60,7 +60,7 @@ class LibraryPanel(QWidget):
         footer.addWidget(self.remove)
         box.addLayout(footer)
         layout.addWidget(panel,1)
-        self.message=label('删除前自动保存本地备份；批注和阅读记录会保留。','Muted',True)
+        self.message=label('删除时可选择备份到电脑。','Muted',True)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.message)
         self.selection_changed()
@@ -256,7 +256,7 @@ class DeviceWorkspace:
             self._device_busy=False
             self._library_key=device_key(device)
             self.library.set_books(snapshot)
-            message='书架已更新 · 删除前自动备份，保留批注和阅读记录。'
+            message='书架已更新'
             covers=snapshot.get('covers',{})
             if covers.get('restored'):
                 message=f"书架已更新 · 已恢复 {covers['restored']} 张封面，安全弹出 Kindle 后查看。"
@@ -297,14 +297,29 @@ class DeviceWorkspace:
         if not books or not device or self._device_busy or self._batch_busy: return
         names='\n'.join('• '+b.name for b in books[:6])
         if len(books)>6: names+=f'\n…等 {len(books)} 本'
-        backup=ROOT/'data'/'device-backups'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-        answer=QMessageBox.question(self,'从 Kindle 删除所选书籍',
-            f'将移除这 {len(books)} 本书：\n\n{names}\n\n先保存完整备份到：\n{backup}\n\n批注和阅读记录会保留。是否继续？',
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes: return
+        dialog=QMessageBox(self)
+        dialog.setWindowTitle('从 Kindle 删除所选书籍')
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(f'从 {device.name} 删除这 {len(books)} 本书？\n\n{names}')
+        dialog.setInformativeText('备份将保存到电脑。直接删除会跳过备份。批注和阅读记录会保留。')
+        with_backup=dialog.addButton('备份后删除',QMessageBox.ButtonRole.AcceptRole)
+        direct=dialog.addButton('直接删除',QMessageBox.ButtonRole.DestructiveRole)
+        cancel=dialog.addButton('取消',QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        selected=dialog.clickedButton()
+        if selected not in (with_backup,direct):
+            return
+        backup=None
+        message=f'已从 Kindle 移除 {len(books)} 本'
+        if selected==with_backup:
+            backup=ROOT/'data'/'device-backups'/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+            message+=f' · 备份：{backup}'
         from .device_library import remove_books
         self.device_operation(lambda progress:remove_books(device,books,backup,progress),
-                              f'已从 Kindle 移除 {len(books)} 本 · 备份：{backup}',reload=True)
+                              message,reload=True)
 
     def device_operation(self,fn,message,reload=False):
         self._device_busy=True
@@ -336,23 +351,36 @@ class DeviceWorkspace:
         device=self.current_device()
         if not results or not device or self._device_busy or self._batch_busy or self._scanning: return
         def send_batch(progress):
-            sent,failed=[],[]
+            sent,failed,updates=[],[],[]
             for index,result in enumerate(results):
                 source=Path(result['output'])
                 progress(f'发送 {index+1}/{len(results)} · {source.name}')
                 try:
                     if source.suffix.lower() not in USB_FORMATS:
                         raise ValueError('此格式请使用 Send to Kindle，或先转换成 KFX / AZW3')
-                    sent.append(send_file(source,device,lambda text:progress(f'{index+1}/{len(results)} · '+text)))
+                    receipt=send_file(source,device,lambda text:progress(f'{index+1}/{len(results)} · '+text),detailed=True)
+                    sent.append(receipt['path'])
+                    updates.append({'output':str(source),'device_path':receipt['path'],'transfer_warnings':receipt['warnings']})
                 except Exception as exc:
                     failed.append(source.name+'：'+str(exc))
-            return {'sent':sent,'failed':failed}
+                    updates.append({'output':str(source),'send_error':str(exc)})
+            return {'sent':sent,'failed':failed,'updates':updates}
         self.switch(0)
         self.workspace_tabs.setCurrentIndex(1)
         self._device_busy=True
         self.update_actions()
         def done(result):
             self._device_busy=False
+            for update in result['updates']:
+                previous=next((r for r in self.history if r['output']==update['output']),None)
+                if previous is not None:
+                    previous.pop('send_error',None)
+                    previous.pop('device_path',None)
+                    previous.pop('transfer_warnings',None)
+                    previous.update(update)
+            from .storage import save_json
+            save_json('history.json',self.history)
+            self.refresh_history()
             message=f'已发送 {len(result["sent"])} 本 · 未完成 {len(result["failed"])} 本'
             self.status.setText(message)
             self.status.setToolTip('\n'.join(result['failed']) or message)
