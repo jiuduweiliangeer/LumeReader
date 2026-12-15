@@ -6,6 +6,10 @@ Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开
 
 [下载 Windows 安装包](https://github.com/jiuduweiliangeer/LumeReader/releases/latest) · [完整使用说明](docs/USAGE.md) · [构建安装包](docs/BUILD.md) · [开源协议](LICENSE.md)
 
+## v1.2.1 更新
+
+修复EPUB转换时图片显示问题
+
 ## v1.2.0 更新
 
 1. Kindle 书架删除书籍时，可选择备份后删除、直接删除或取消。
@@ -32,14 +36,14 @@ Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开
 
 ## 安装与功能介绍
 
-- Windows 10 / 11，64 位。下载 Release 中的 `LumeReader-1.2.0-Setup-x64.exe` 并运行。
+- Windows 10 / 11，64 位。下载 Release 中的 `LumeReader-1.2.1-Setup-x64.exe` 并运行。
 - 安装包已包含 Python、PyQt6、KindleGen 和转换所需组件，**不用额外安装 Python、Calibre、KindleGen 或 Calibre 插件**。
 - **TXT、EPUB、KFX、PDF、HTML、FB2 之间互转，安装本软件即可使用。**
 - **MOBI / AZW / AZW3 导入后转为上述六种格式，也不需要 KindleGen。**
 - **AZW3 / MOBI 转换使用已内置的 KindleGen，安装软件即可使用。**
 - Kindle Previewer 是可选的桌面预览工具；KFX 转换本身不依赖它。
 
-当前安装包未做代码签名。Release 同时提供 `SHA256SUMS-1.2.0.txt`，可使用 PowerShell 的 `Get-FileHash` 核对文件。
+当前安装包未做代码签名。Release 同时提供 `SHA256SUMS-1.2.1.txt`，可使用 PowerShell 的 `Get-FileHash` 核对文件。
 
 ## 格式与额外依赖
 

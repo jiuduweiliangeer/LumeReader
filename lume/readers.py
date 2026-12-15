@@ -169,7 +169,10 @@ def read_epub(path, layout, ctx):
                 resolved = resolve_href(old,link.get('href'))
                 if resolved and resolved[0] in mapping:
                     css_parts.append('@import url("' + relative_link(new,mapping[resolved[0]]) + '");')
-            css_parts += doc.xpath('//style/text()')
+            css_parts += doc.xpath('//style[not(ancestor::svg or ancestor::math)]/text()')
+            # Some EPUBs keep chapter stylesheets inside the body, beside the illustrations.
+            for style in root.xpath('.//style[not(ancestor::svg or ancestor::math)]'):
+                style.drop_tree()
             for el in root.iter():
                 if not isinstance(el.tag,str):
                     continue

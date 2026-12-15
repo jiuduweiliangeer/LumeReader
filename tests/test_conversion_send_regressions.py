@@ -187,3 +187,28 @@ def test_pdf_null_font_mapping_does_not_truncate_text_or_images(tmp_path,monkeyp
     assert '\ufffd' in text
     assert any(r.media_type.startswith('image/') for r in restored.resources.values())
     assert any('1 个字符无法提取' in w for w in result.warnings)
+
+
+def test_epub_body_styles_do_not_become_kfx_text(tmp_path):
+    from lume.engine import convert
+    from lume.model import Resource
+    from lume.readers import read_book, read_epub
+    from lume.util import body_root
+    from lume.writers import write_epub
+    book = Book('Illustrated')
+    image = io.BytesIO()
+    Image.new('RGB', (42, 34), 'red').save(image, format='PNG')
+    href = 'assets/art.png'
+    book.resources[href] = Resource(href, image.getvalue(), 'image/png')
+    rule = '.art {width:42px}'
+    book.add_chapter('Chapter', f'<div><style>{rule}</style>Before<img class="art" src="../{href}"/>After</div>')
+    src = tmp_path/'art.epub'
+    write_epub(book, src, Layout(), Context())
+    chapter = read_epub(src, Layout(), Context()).chapters[0]
+    assert rule in chapter.css and rule not in chapter.body
+    result = convert(src, tmp_path, 'kfx')
+    decoded = read_book(Path(result.output), Layout(), Context(), tmp_path/'decoded')
+    markup = body_root(''.join(ch.body for ch in decoded.chapters))
+    visible = ''.join(markup.itertext())
+    assert 'Before' in visible and 'After' in visible and '.art' not in visible
+    assert len(markup.xpath('.//img[@src]')) == 1

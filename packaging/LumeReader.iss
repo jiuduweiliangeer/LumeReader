@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "1.2.0"
+#define AppVersion "1.2.1"
 #endif
 #define AppName "轻阅 Lume Reader"
 #ifndef SourceDir
