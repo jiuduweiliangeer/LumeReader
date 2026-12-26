@@ -2,7 +2,7 @@
 
 # 轻阅 · Lume Reader
 
-Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开发。支持批量转换、字体与封面设置、USB / MTP 有线传输，运行时不调用 Calibre。
+Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开发。支持批量转换、字体与封面设置、USB / MTP 有线传输。
 
 [下载 Windows 安装包](https://github.com/jiuduweiliangeer/LumeReader/releases/latest) · [完整使用说明](docs/USAGE.md) · [构建安装包](docs/BUILD.md) · [开源协议](LICENSE.md)
 
