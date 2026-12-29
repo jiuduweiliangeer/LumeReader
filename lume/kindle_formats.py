@@ -158,13 +158,24 @@ def write_kfx(book,path,layout,ctx):
     from kfxgen.native_generator import NativeKFXGenerator
     from kfxgen.converter import extract_blocks_from_html
     from kfxgen.font_table import Face, FontTable
+    from functools import lru_cache
+    cached_matcher=lru_cache(maxsize=12)(matcher_for)
     chapters=[]
+    toc_by_href={}
+    for entry in book.toc:
+        toc_by_href.setdefault(entry.href.split('#')[0],[]).append(entry)
     for index,ch in enumerate(book.chapters):
         if index%10==0:
             ctx.update(55+20*index/max(len(book.chapters),1),f'构建 KFX · {index+1}/{len(book.chapters)} 章')
         root=body_root(ch.body)
         root.tag='body'
-        matcher=matcher_for(KFX_HEADING_CSS+'\n'+css_for_chapter(book,ch))
+        # The SVG extractor expects a container path, unlike ordinary img src.
+        for image in root.xpath('.//svg//image'):
+            href=image.get('href') or image.get('xlink:href')
+            resolved=resolve_href(ch.href,href) if href else None
+            if resolved and resolved[0] in book.resources:
+                image.set('href',resolved[0])
+        matcher=cached_matcher(KFX_HEADING_CSS+'\n'+css_for_chapter(book,ch))
         styles={}
         for wrap in cssselect2.ElementWrapper.from_html_root(root).iter_subtree():
             parent=styles.get(wrap.etree_element.getparent(),{
@@ -181,7 +192,7 @@ def write_kfx(book,path,layout,ctx):
         if not blocks:
             continue
         # Keep source hierarchy and in-document anchors in the Kindle navigation tree.
-        entries=[e for e in book.toc if e.href.split('#')[0]==ch.href]
+        entries=toc_by_href.get(ch.href,())
         starts={0:(ch.title,1)}
         for entry in entries:
             if '#' not in entry.href:
@@ -233,8 +244,8 @@ def write_kfx(book,path,layout,ctx):
     # KFX line-height uses reader-relative lh, with a 1.2 CSS baseline.
     generator.lume_line_height_base=1.2
     ctx.update(80,'序列化 KFX 与字体资源')
-    identity=hashlib.sha256((book.title+'\0'+book.author+'\0'+str(layout.to_dict())).encode('utf-8'))
-    identity.update(b'Lume-KFX-typography-v2')
+    identity=hashlib.sha256((book.title+'\0'+book.author+'\0'+str({k:v for k,v in layout.to_dict().items() if k!='verify_output'})).encode('utf-8'))
+    identity.update(b'Lume-KFX-typography-v3')
     identity.update(book.embedded_font)
     for chapter in book.chapters:
         identity.update((chapter.css+chapter.body).encode('utf-8'))
@@ -242,8 +253,9 @@ def write_kfx(book,path,layout,ctx):
         identity.update(face.data)
     for chapter in chapters:
         identity.update(chapter['text'].encode('utf-8'))
-    if book.cover_href in book.resources:
-        identity.update(book.resources[book.cover_href].data)
+    for href, image in sorted(images.items()):
+        identity.update(href.encode('utf-8'))
+        identity.update(image)
     book.device_asin=identity.hexdigest()[:32].upper()
     data=generator.generate_full_book(title=book.title,author=book.author,chapters=chapters,
                 asin=book.device_asin,
@@ -253,6 +265,9 @@ def write_kfx(book,path,layout,ctx):
     if data[:4]!=b'CONT':
         raise ConversionError('KFX 容器验证失败。')
     Path(path).write_bytes(data)
+    if layout.verify_output:
+        from .integrity import verify
+        verify(book,path,'kfx',ctx,generator.fragments)
 
 def source_font_faces(book):
     """Retain unencrypted EPUB font faces when the user has not replaced them."""

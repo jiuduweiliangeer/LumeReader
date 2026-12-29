@@ -137,6 +137,46 @@ def write_epub(book,path,layout,ctx):
             ctx.check()
             z.writestr('OEBPS/'+r.href,r.data)
 
+BLOCKS = set('address article aside blockquote div dl dt dd figure figcaption footer header h1 h2 h3 h4 h5 h6 li main ol p pre section table tr td th ul'.split())
+
+
+def reading_blocks(root):
+    """Emit each text run once, including direct div text and child tails."""
+    parts=[]
+    def flush(owner):
+        text=''.join(parts).strip()
+        parts.clear()
+        if text:
+            yield owner,text
+    def visit(node,owner):
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            if child.tag in BLOCKS:
+                yield from flush(owner)
+                yield from visit(child,child)
+                yield from flush(child)
+            elif child.tag=='img':
+                yield from flush(owner)
+                yield child,''
+            elif child.tag=='br':
+                parts.append('\n')
+            elif child.tag=='svg':
+                yield from flush(owner)
+                for image in child.xpath('.//image'):
+                    ref=image.get('href') or image.get('xlink:href')
+                    if ref:
+                        yield etree.Element('img',src=ref),''
+                for label in child.xpath('.//text'):
+                    yield owner,''.join(label.itertext())
+            elif isinstance(child.tag,str) and child.tag not in ('script','style'):
+                yield from visit(child,owner)
+            if child.tail:
+                parts.append(child.tail)
+    yield from visit(root,root)
+    yield from flush(root)
+
+
 def write_txt(book,path,layout,ctx):
     if book.cover_href: book.warnings.append('TXT 是纯文本格式，无法保存封面图片。')
     with open(path,'w',encoding='utf-8',newline='\n') as out:
@@ -146,8 +186,7 @@ def write_txt(book,path,layout,ctx):
             ctx.check()
             root=body_root(ch.body)
             out.write('\n'+ch.title+'\n\n')
-            for el in root.xpath('.//p|.//h1|.//h2|.//h3|.//li|.//pre'):
-                text=''.join(el.itertext()).strip()
+            for el,text in reading_blocks(root):
                 if not text or (el.tag.startswith('h') and text == ch.title):
                     continue
                 prefix=''
@@ -231,15 +270,14 @@ def write_fb2(book,path,layout,ctx):
         ctx.check()
         sec=etree.SubElement(body,'{'+ns+'}section')
         etree.SubElement(etree.SubElement(sec,'{'+ns+'}title'),'{'+ns+'}p').text=ch.title
-        for p in body_root(ch.body).xpath('.//p|.//h2|.//h3|.//img|.//li'):
+        for p,value in reading_blocks(body_root(ch.body)):
             if p.tag=='img':
                 resolved=resolve_href(ch.href,p.get('src',''))
                 if resolved and resolved[0] in book.resources:
                     image_map.setdefault(resolved[0],f'image{len(image_map)}')
                     etree.SubElement(sec,'{'+ns+'}image',attrib={'{http://www.w3.org/1999/xlink}href':'#'+image_map[resolved[0]]})
             else:
-                value=''.join(p.itertext()).strip()
-                if value:
+                if value and not (p.tag.startswith('h') and value==ch.title):
                     etree.SubElement(sec,'{'+ns+'}p').text=value
     for href,id in image_map.items():
         r=book.resources[href]
@@ -322,7 +360,7 @@ def write_pdf(book,path,layout,ctx):
         title.lume_bookmark=(f'chapter-{i}',ch.title)
         story.append(title)
         root=body_root(ch.body)
-        for node in root.xpath('.//p|.//h1|.//h2|.//h3|.//li|.//pre|.//img'):
+        for node,text in reading_blocks(root):
             if node.tag=='img':
                 resolved=resolve_href(ch.href,node.get('src',''))
                 if resolved and resolved[0] in book.resources:
@@ -335,8 +373,7 @@ def write_pdf(book,path,layout,ctx):
                     except Exception:
                         book.warnings.append('PDF 中有一张图片无法嵌入。')
                 continue
-            text=''.join(node.itertext()).strip()
-            if not text or node.tag=='h1' and text==ch.title:
+            if not text or node.tag.startswith('h') and text==ch.title:
                 continue
             if node.tag.startswith('h'):
                 story.append(Paragraph(escape(text),heading))

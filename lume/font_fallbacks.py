@@ -83,7 +83,7 @@ def apply_fallback_runs(book,families,ctx):
             value=''.join(characters)
             if family:
                 span=etree.Element('span')
-                span.set('style',f'font-family:{family} !important')
+                span.set('style',f'font-family:{family}')
                 span.text=value
                 parent.insert(position,span);position+=1;previous=span
             elif previous is not None:

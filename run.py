@@ -73,7 +73,7 @@ def main():
                     context.check()
                     emit('progress',percent=50,text=text)
                 with contextlib.redirect_stdout(sys.stderr):
-                    receipt=send_file(source,Device(**job['send_to']),direct_progress,detailed=True)
+                    receipt=send_file(source,Device(**job['send_to']),direct_progress,detailed=True,replace_book=job.get('replace_book'))
                 result={'source':str(source),'output':str(source),'title':source.stem,'chapters':0,
                         'seconds':time.perf_counter()-started,'size':source.stat().st_size,'warnings':[],
                         'device_path':receipt['path'],'transfer_warnings':receipt['warnings'],'operation':'send'}
@@ -96,7 +96,10 @@ def main():
                 try:
                     context.check()
                     with contextlib.redirect_stdout(sys.stderr):
-                        receipt=send_file(result['output'],Device(**job['send_to']),transfer_progress,detailed=True)
+                        from lume.util import safe_name
+                        name=safe_name(Path(job['source']).stem)+Path(result['output']).suffix
+                        receipt=send_file(result['output'],Device(**job['send_to']),transfer_progress,
+                                          detailed=True,replace_book=job.get('replace_book'),preferred_name=name)
                         result['device_path']=receipt['path']
                         result['transfer_warnings']=receipt['warnings']
                     emit('progress',percent=100,text='转换并发送完成')

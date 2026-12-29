@@ -60,7 +60,7 @@ class UpgradeControls:
     def use_preset(self,*args):
         if not hasattr(self,'cover_path') or not hasattr(self,'pdf_margin'):return
         data=self.layout_options().to_dict()
-        data['cover_path']=self.cover_path.text()
+        data['cover_path']=self.cover_source
         data.update(preset_values(self.preset_combo.currentData()))
         self.apply_layout(data)
         self.pdf_margin.setValue(data['margin'])
@@ -87,7 +87,7 @@ class UpgradeControls:
         dialog=QMessageBox(self)
         dialog.setWindowTitle('本批书籍的封面')
         dialog.setText(f'本次转换 {count} 本书，是否为每本书单独设置封面？')
-        dialog.setInformativeText('逐本设置可以分别选图或保留原封面。使用当前设置会应用封面页中的选择。')
+        dialog.setInformativeText('逐本设置可以分别选图或保留原封面。使用当前设置会应用阅读样式中的封面。')
         individual=dialog.addButton('逐本设置封面',QMessageBox.ButtonRole.AcceptRole)
         shared=dialog.addButton('使用当前封面设置',QMessageBox.ButtonRole.NoRole)
         dialog.addButton('取消',QMessageBox.ButtonRole.RejectRole)

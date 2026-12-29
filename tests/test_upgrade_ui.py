@@ -301,3 +301,238 @@ def test_update_check_retry_current_and_new_release(window, monkeypatch):
     next(b for b in dialog.findChildren(QPushButton) if b.text() == '下载安装包').click()
     assert calls == [url]
     dialog.close()
+
+
+def test_duplicate_decisions_and_conversion_targets(window,tmp_path,monkeypatch):
+    from lume.device_library import DeviceBook
+    from dataclasses import asdict
+    src=tmp_path/'书.txt'
+    src.write_text('第一章\n正文',encoding='utf-8')
+    window.add_files([str(src)])
+    window.device_combo.addItem('Kindle',Device('Kindle','usb',str(tmp_path)))
+    old=DeviceBook('book','书.kfx','书.kfx',100,'v1')
+    window.library.set_books({'books':[old]})
+    targets={0:'书.kfx',1:'书.kfx',2:'另一部.kfx'}
+    for choice,expected in [('both',{0:None,1:None,2:None}),('skip',{2:None}),(None,{}),
+                            ('replace',{0:asdict(old),1:None,2:None})]:
+        monkeypatch.setattr(window,'choose_duplicates',lambda *a:choice)
+        assert window.send_plan(targets)==expected
+    jobs=[]
+    monkeypatch.setattr(window.runner,'start',lambda value:jobs.extend(value))
+    window.output_format.setCurrentIndex(window.output_format.findData('kfx'))
+    window.start_conversion(True)
+    assert jobs[0]['replace_book']==asdict(old)
+
+
+def test_txt_preview_and_modes(window,tmp_path,monkeypatch):
+    from PyQt6.QtWidgets import QPlainTextEdit
+    src=tmp_path/'书.txt'
+    src.write_text('第一章\n一段\n原文\n\n另一段。',encoding='utf-8')
+    window.add_files([str(src)])
+    window.txt_mode.setCurrentIndex(window.txt_mode.findData('blank'))
+    monkeypatch.setattr(window,'task',lambda fn,done,fail:done(fn(None)))
+    texts=[]
+    monkeypatch.setattr(QDialog,'exec',lambda dialog:texts.extend(
+        e.toPlainText() for e in dialog.findChildren(QPlainTextEdit)))
+    window.preview_txt()
+    assert any('一段\n原文' in t for t in texts)
+    assert any('一段原文' in t for t in texts)
+
+
+def test_responsive_workspace_keeps_style_selection(window,app,tmp_path):
+    from lume.ui_theme import apply_theme
+    apply_theme(app)
+    src=tmp_path/'示例.txt'
+    src.write_text('第一章\n正文。',encoding='utf-8')
+    window.add_files([str(src)])
+    window.sidebar.set_collapsed(False)
+    window.show()
+    window.open_preview.click()
+    window.spins['line_height'].setValue(1.75)
+    for width,height in [(1340,900),(800,540),(1200,800),(1920,1080),(880,640),(1280,720)]:
+        window.resize(width,height)
+        app.processEvents()
+        assert window.width()==width and window.height()==height
+        assert window.workspace_tabs.isTabVisible(2)==(width<1077)
+        assert window.queue.viewport().height()>=window.queue.verticalHeader().defaultSectionSize()
+        for control in (window.convert_button,window.send_convert_button,window.direct_send_button):
+            assert control.isVisible()
+            assert window.rect().contains(control.mapTo(window,control.rect().bottomRight()))
+        if width<1077:
+            window.workspace_tabs.setCurrentIndex(2)
+            app.processEvents()
+        assert window.preview.isVisible()
+        bounds=window.preview.parentWidget().rect()
+        assert bounds.contains(window.preview.geometry())
+        assert window.preview.geometry().bottom()<window.preview.parentWidget().layout().itemAt(1).widget().y()
+        assert window.layout_options().line_height==1.75
+    window.resize(1024,630)
+    window.sidebar.set_collapsed(True)
+    app.processEvents()
+    assert not window.workspace_tabs.isTabVisible(2)
+    assert window.preview.isVisible()
+
+
+def test_clippings_toolbar_reflows(window,app):
+    window.show()
+    window.switch(2)
+    window.sidebar.set_collapsed(False)
+    p=window.clippings
+    for width in (800,1340,960,1920):
+        window.resize(width,600)
+        app.processEvents()
+        for b in (p.local_import,p.device_import,p.transfer,p.save_file):
+            assert b.width()>=b.minimumSizeHint().width()
+        assert (p.scope.y()>p.local_import.y())==(width<1100)
+        assert not p.scope.geometry().intersects(p.transfer.geometry())
+
+
+def test_txt_comparison_switch_cancel_apply_and_cache(window,app,tmp_path,monkeypatch):
+    from lume.ui_txt import TextComparison
+    src=tmp_path/'sample.txt'
+    src.write_text('第一章\n　　雨刚停，她沿着河边的小路一直走到了\n渡口。\n\n　　新的一段。',encoding='utf8')
+    window.add_files([str(src)])
+    window.txt_mode.group.button(window.txt_mode.findData('deep')).click()
+    assert window.layout_options().txt_mode=='deep'
+    calls=[]
+    def task(fn,done,fail):
+        calls.append(fn)
+        done(fn(None))
+    monkeypatch.setattr(window,'task',task)
+    dialog=TextComparison(window,str(src))
+    dialog.refresh()
+    for mode in ('smart','original','blank','deep','original'):
+        dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
+        assert dialog.apply.isEnabled()
+        assert ('到了渡口。' in dialog.editors[1].toPlainText())==(mode!='original')
+        assert '到了\n渡口。' in dialog.editors[0].toPlainText()
+        assert f"合并 {int(mode!='original')} 处" in dialog.summary.toPlainText()
+    assert len(calls)==4
+    dialog.reject()
+    assert window.layout_options().txt_mode=='deep'
+    second=TextComparison(window,str(src))
+    second.refresh()
+    second.mode.setCurrentIndex(second.mode.findData('blank'))
+    second.accept()
+    assert window.layout_options().join_lines
+    assert window.txt_mode.currentData()=='blank'
+    window.remove_selected()
+    assert not window.txt_mode.isVisible()
+
+
+@pytest.mark.parametrize('size',[(800,400),(800,1200),(600,600)])
+def test_cover_resizes_without_cropping(window,app,tmp_path,size):
+    from PIL import Image
+    from lume.ui_theme import apply_theme
+    apply_theme(app)
+    image=tmp_path/'封面.png'
+    Image.new('RGB',size,'blue').save(image)
+    window.sidebar.set_collapsed(True)
+    window.show()
+    window.set_cover(str(image))
+    cover=window.cover_preview
+    heights=[]
+    for width,height in [(1024,630),(1280,800),(1920,1010),(2560,1392),(1024,630)]:
+        window.resize(width,height)
+        for _ in range(4):app.processEvents()
+        pix=cover.pixmap()
+        assert pix.devicePixelRatio()==cover.devicePixelRatioF()
+        assert abs(pix.width()*size[1]-pix.height()*size[0])<=max(size)
+        logical=pix.deviceIndependentSize()
+        assert logical.width()<=cover.contentsRect().width()
+        assert logical.height()<=cover.contentsRect().height()
+        assert not cover.geometry().intersects(window.cover_choose.geometry())
+        assert not cover.geometry().intersects(window.cover_clear.geometry())
+        assert not window.style_scroll.horizontalScrollBar().maximum()
+        assert not window.style_scroll.verticalScrollBar().maximum(), (width,height,window.style_scroll.viewport().size())
+        assert window.layout_options().cover_path==str(image)
+        heights.append(logical.height())
+    assert heights[0]<heights[1]<heights[2]<=heights[3],heights
+    # Landscape covers may already fill the entire sidebar at 1920 pixels.
+    if size[1]>=size[0]:
+        assert heights[3]>heights[2]
+    assert heights[-1]==heights[0]
+    window.cover_clear.click()
+    assert cover.source is None and not window.layout_options().cover_path
+
+
+def test_style_panel_fits_maximized_work_areas(window,app,tmp_path):
+    from lume.ui_theme import apply_theme
+    apply_theme(app)
+    src=tmp_path/'排版.txt'
+    src.write_text('卷一 春天\n第一章 雨后\n'+'屋檐上还有几滴雨水。\n'*40,encoding='utf-8')
+    window.show()
+    window.add_files([str(src)])
+    assert window.preview.title=='第一章 雨后'
+    assert window.preview.paragraphs[0]=='屋檐上还有几滴雨水。'
+    window.txt_mode.group.button(window.txt_mode.findData('deep')).click()
+    window.spins['paragraph_gap'].setValue(.5)
+    for collapsed in (True,False):
+        window.sidebar.set_collapsed(collapsed)
+        for width,height in [(2560,1392),(1280,655),(1536,793),(1920,1010),(1340,900),
+                             (1366,700),(1180,800),(1080,685),(2560,1392)]:
+            window.resize(width,height)
+            for _ in range(3):app.processEvents()
+            pane=window.style_scroll
+            assert window.inspector.isVisible()
+            assert not pane.horizontalScrollBar().maximum(), (width,height)
+            assert not pane.verticalScrollBar().maximum(), (width,height)
+            assert not window.cover_preview.geometry().intersects(window.cover_choose.geometry())
+            assert not window.txt_mode.isVisible()
+            for control in (window.cover_choose,window.cover_preview,window.font_combo,window.indent_mode,window.alignment,
+                            window.subset,window.font_file,*window.spins.values()):
+                assert control.isVisible()
+                assert pane.viewport().rect().contains(control.mapTo(pane.viewport(),control.rect().bottomRight()))
+            assert window.reset_style.isVisible()
+            assert window.layout_options().paragraph_gap==.5
+            assert window.layout_options().txt_mode=='deep'
+    assert not window.preview_dialog.isVisible()
+    window.open_preview.click()
+    app.processEvents()
+    assert window.preview_dialog.isVisible()
+    before=window.preview.grab().toImage()
+    window.spins['line_height'].setValue(2.0)
+    app.processEvents()
+    assert window.preview.grab().toImage()!=before
+    window.reset_style.click()
+    assert window.txt_mode.currentData()=='deep'
+    window.clear_queue()
+    assert window.preview.title!='第一章 雨后'
+    assert not window.txt_mode.isVisible()
+
+
+def test_txt_modes_in_settings_only_and_saved(window,app,tmp_path):
+    from lume.ui_txt import MODES,MODE_GUIDE
+    from lume.storage import settings
+    from PyQt6.QtWidgets import QScrollArea
+    from PyQt6.QtCore import QUrl
+    window.show()
+    assert not window.txt_mode.isVisible()
+    assert window.layout_options().txt_mode=='smart'
+    window.sidebar.set_collapsed(False)
+    window.switch(3)
+    for width,height in ((800,540),(1280,720),(2560,1392)):
+        window.resize(width,height)
+        app.processEvents()
+        assert window.txt_mode.isVisible() and window.compare_button.isVisible()
+        assert window.txt_help.isVisible() and window.txt_help.openExternalLinks()
+        assert MODE_GUIDE in window.txt_help.text()
+        url=QUrl(MODE_GUIDE)
+        assert url.host()=='github.com' and url.fragment()=='txt-智能排版'
+        assert window.save_options.isVisible()
+        options=window.stack.widget(3).findChild(QScrollArea)
+        assert not options.horizontalScrollBar().maximum()
+        assert options.width()<=1121
+        choices=window.txt_mode.group.buttons()
+        assert len(choices)==4
+        for choice in choices:
+            assert choice.isVisible() and choice.width()>=choice.minimumSizeHint().width()
+    for i,mode in enumerate(MODES):
+        window.txt_mode.group.button(i).click()
+        assert window.layout_options().txt_mode==mode
+        assert window.layout_options().join_lines==(mode=='blank')
+        assert sum(b.isChecked() for b in choices)==1
+    window.save_options.click()
+    assert settings()['layout']['txt_mode']=='blank'
+    window.switch(0)
+    assert not window.txt_mode.isVisible()

@@ -43,7 +43,8 @@ class QueueRunner(QObject):
         self.index=0
     def start(self,jobs):
         if self.process: return
-        self.todo=[(job.get('_row',index),job) for index,job in enumerate(jobs)]
+        from collections import deque
+        self.todo=deque((job.get('_row',index),job) for index,job in enumerate(jobs))
         self.total=len(jobs)
         self.complete=0
         self.cancelled=False
@@ -53,7 +54,7 @@ class QueueRunner(QObject):
             self.process=None
             self.finished.emit(self.cancelled)
             return
-        self.index,self.job=self.todo.pop(0)
+        self.index,self.job=self.todo.popleft()
         folder=ROOT/'.runtime'/'requests'
         folder.mkdir(parents=True,exist_ok=True)
         self.request=folder/(uuid.uuid4().hex+'.json')

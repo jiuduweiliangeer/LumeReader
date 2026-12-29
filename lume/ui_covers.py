@@ -2,8 +2,8 @@
 from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QDialog,QVBoxLayout,QHBoxLayout,QLabel,QMessageBox,QListWidget
-from .ui_parts import button,label
+from PyQt6.QtWidgets import QDialog,QVBoxLayout,QHBoxLayout,QMessageBox,QListWidget
+from .ui_parts import button,label,CoverPreview
 from .ui_theme import FileDialogs
 
 
@@ -13,8 +13,9 @@ class CoverWizard(QDialog):
         self.books=list(books)
         self.choices={p:(choices or {})[p] for p in self.books if p in (choices or {})}
         self.setWindowTitle('逐本设置封面')
-        self.resize(800,620)
-        self.setMinimumSize(680,540)
+        area=self.screen().availableGeometry()
+        self.setMinimumSize(640,450)
+        self.resize(min(800,area.width()-32),min(620,area.height()-70))
         box=QVBoxLayout(self)
         box.setContentsMargins(24,22,24,22)
         box.addWidget(label('逐本设置封面','Title'))
@@ -27,9 +28,8 @@ class CoverWizard(QDialog):
         right=QVBoxLayout()
         self.heading=label('','Section',True)
         right.addWidget(self.heading)
-        self.preview=QLabel()
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumHeight(280)
+        self.preview=CoverPreview()
+        self.preview.setMinimumHeight(100)
         self.preview.setStyleSheet('background:#edf3ef;border:1px dashed #bfd0c4;border-radius:10px;color:#536c5e;')
         right.addWidget(self.preview,1)
         self.path_label=label('','Muted',True)
@@ -60,16 +60,14 @@ class CoverWizard(QDialog):
         self.preview.clear()
         image=self.choices.get(path,'')
         pixmap=QPixmap(image) if image else QPixmap()
-        if not pixmap.isNull():
-            self.preview.setPixmap(pixmap.scaled(270,320,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
-        else:self.preview.setText('保留原书封面' if path in self.choices else '尚未选择')
+        self.preview.show_cover(pixmap,'保留原书封面' if path in self.choices else '尚未选择')
         self.path_label.setText(Path(image).name if image else '保留书中已有的封面；无封面的书籍不添加图片。')
         self.path_label.setToolTip(image)
         self.previous.setEnabled(row>0)
         self.next.setEnabled(row<len(self.books)-1)
         self.progress.setText(f'第 {row+1} / {len(self.books)} 本 · 已确认 {len(self.choices)} 本')
         for i,p in enumerate(self.books):
-            self.list.item(i).setText(('✓ ' if p in self.choices else '○ ')+Path(p).stem)
+            self.list.item(i).setText(('已选 · ' if p in self.choices else '待选 · ')+Path(p).stem)
 
     def choose(self):
         path,_=FileDialogs.getOpenFileName(self,'选择这本书的封面','','图片 (*.jpg *.jpeg *.png *.webp *.bmp)')

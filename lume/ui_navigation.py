@@ -49,3 +49,4 @@ class Navigation(QFrame):
         self.toggle.setIcon(QIcon(str(APP_ROOT/'lume/assets'/('nav-expand.svg' if value else 'nav-collapse.svg'))))
         self.toggle.setToolTip('展开导航' if value else '收起导航')
         self.toggle.setAccessibleName(self.toggle.toolTip())
+        if hasattr(self.owner,'sidebar'): self.owner.adapt_workspace()

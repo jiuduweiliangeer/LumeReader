@@ -1,5 +1,6 @@
 from __future__ import annotations
 import hashlib
+from functools import lru_cache
 import io
 import uuid
 from pathlib import Path
@@ -10,10 +11,20 @@ from lxml import etree
 from .model import ConversionError, Resource
 from .util import body_root, fragment, resolve_href
 
-def declarations(text):
+def _parse_declarations(text):
     return {d.lower_name: (tinycss2.serialize(d.value).strip(), d.important)
             for d in tinycss2.parse_declaration_list(text,skip_comments=True,skip_whitespace=True)
             if d.type == 'declaration'}
+
+_common_declarations = lru_cache(maxsize=512)(_parse_declarations)
+
+def declarations(text):
+    # Paragraphs often share the same inline CSS. Callers may edit the result.
+    if not text:
+        return {}
+    if len(text)>2048:
+        return _parse_declarations(text)
+    return _common_declarations(text).copy()
 
 def css_for_chapter(book, chapter):
     seen = set()
@@ -67,16 +78,21 @@ def put_style(node, updates):
     node.set('style',';'.join(f'{key}:{value}' + (' !important' if important else '')
                              for key,(value,important) in current.items()))
 
+def strip_family(css):
+    # The book-level publisher face must be overridable in the Kindle Aa menu.
+    return re.sub(r'(?i)(?<![\w-])font-family\s*:[^;{}]*(?:;|(?=}|$))', '', css)
+
 def normalized_book(book, layout, ctx, cache_dir):
     layout.validate()
     chars = set('0123456789 目录正文' + book.title + book.author)
     total = max(len(book.chapters),1)
+    cached_matcher=lru_cache(maxsize=12)(matcher_for)
     for index,chapter in enumerate(book.chapters):
         if index % 10 == 0:
             ctx.update(22+24*index/total,f'整理排版 · {index+1}/{len(book.chapters)} 章')
         root = body_root(chapter.body)
         root.tag = 'body'
-        styles = matcher_for(css_for_chapter(book,chapter))
+        styles = cached_matcher(css_for_chapter(book,chapter))
         effective = {}
         for wrapper in cssselect2.ElementWrapper.from_html_root(root).iter_subtree():
             node = wrapper.etree_element
@@ -90,8 +106,8 @@ def normalized_book(book, layout, ctx, cache_dir):
                 chars.update(node.text)
             if node.tail:
                 chars.update(node.tail)
-            if layout.font_path and node.tag not in ('svg','path','math'):
-                put_style(node,{'font-family':'"LumeEmbedded"'})
+            if layout.font_path and 'style' in node.attrib:
+                node.set('style', strip_family(node.get('style')))
             if node.tag == 'p':
                 attrs = {'line-height':f'{layout.line_height:g}',
                          'margin-top':'0', 'margin-bottom':f'{layout.paragraph_gap:g}em'}
@@ -120,7 +136,7 @@ def normalized_book(book, layout, ctx, cache_dir):
         # Replacing the font also replaces old embedded faces. Leaving two
         # different subsets with the same internal name can crash KindleGen.
         def without_faces(css):
-            return re.sub(r'@font-face\s*\{[^{}]*\}', '', css, flags=re.I)
+            return strip_family(re.sub(r'@font-face\s*\{[^{}]*\}', '', css, flags=re.I))
         for chapter in book.chapters:
             chapter.css=without_faces(chapter.css)
         for key,resource in list(book.resources.items()):

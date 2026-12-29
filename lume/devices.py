@@ -5,6 +5,8 @@ import os
 import shutil
 import hashlib
 import json
+import re
+from uuid import uuid4
 from datetime import datetime
 from .model import ConversionError
 from .util import reserve_output
@@ -54,11 +56,27 @@ def scan_devices():
             raise ConversionError('MTP 检测失败：'+str(exc)) from exc
     return devices
 
-def send_file(source,device,progress=None,*,detailed=False):
+def send_file(source,device,progress=None,*,detailed=False,replace_book=None,preferred_name=None):
     source=Path(source).resolve()
     if not source.is_file():
         raise ConversionError('要发送的文件不存在。')
     validate_file(source)
+    if preferred_name:
+        # A local output collision must not change the device title used in preflight.
+        preferred=Path(preferred_name)
+        if (preferred.name!=preferred_name or preferred.suffix.lower()!=source.suffix.lower()
+                or not re.fullmatch(re.escape(preferred.stem)+r'(?: \(\d+\))?',source.stem,re.I)):
+            raise ConversionError('设备文件名与本地书籍不匹配。')
+    if replace_book:
+        from .device_library import DeviceBook,_usb_path
+        if isinstance(replace_book,dict):
+            replace_book=DeviceBook(**replace_book)
+        name=replace_book.name
+        # The local converter may have allocated a numbered output.
+        expected=re.escape(Path(name).stem)+r'(?: \(\d+\))?'+re.escape(Path(name).suffix)
+        if (replace_book.path!=name or Path(name).name!=name
+                or not re.fullmatch(expected,source.name,re.I)):
+            raise ConversionError('仅允许替换书架根目录的同名书籍。')
     if source.suffix.lower() not in USB_FORMATS:
         raise ConversionError('USB 不直接读取 EPUB/HTML/FB2。请转换为 KFX/AZW3，或用 Send to Kindle 上传 EPUB。')
     progress=progress or (lambda text:None)
@@ -80,7 +98,21 @@ def send_file(source,device,progress=None,*,detailed=False):
     if device.kind=='mtp':
         from .wpd import upload
         info=json.loads(device.path)
-        result=upload(source,info['id'],info['storage'],progress)
+        if replace_book:
+            from .device_library import export_books
+            from .paths import USER_ROOT
+            backup=USER_ROOT/'data'/'device-backups'/uuid4().hex
+            backup.mkdir(parents=True)
+            export_books(device,[replace_book],backup,progress)
+            try:
+                result=upload(source,info['id'],info['storage'],progress,replace_book)
+            except Exception as exc:
+                raise ConversionError(f'MTP 替换未确认成功，原书已备份至 {backup}。{exc}') from exc
+            warnings.append(f'被替换的原书已备份至 {backup}')
+        elif preferred_name:
+            result=upload(source,info['id'],info['storage'],progress,preferred_name=preferred_name)
+        else:
+            result=upload(source,info['id'],info['storage'],progress)
         try:
             if thumbnail:
                 from .wpd import upload_thumbnail
@@ -95,10 +127,15 @@ def send_file(source,device,progress=None,*,detailed=False):
         raise ConversionError('USB 目录不可用。MTP 设备请使用资源管理器或 Send to Kindle。')
     if shutil.disk_usage(folder).free<source.stat().st_size+1024**2:
         raise ConversionError('目标设备空间不足。')
-    target=reserve_output(folder,source.stem,source.suffix.lstrip('.'))
-    partial=target.with_name('.'+target.name+'.lume-part')
+    if replace_book:
+        target=_usb_path(device,replace_book)
+        if source.samefile(target):
+            raise ConversionError('源文件已经在目标位置。')
+    else:
+        target=reserve_output(folder,Path(preferred_name or source).stem,source.suffix.lstrip('.'))
+    partial=target.with_name('.'+uuid4().hex+'.lume-part')
     try:
-        with open(source,'rb') as src,open(partial,'wb') as dest:
+        with open(source,'rb') as src,open(partial,'xb') as dest:
             copied=0
             while True:
                 chunk=src.read(1024**2)
@@ -111,11 +148,14 @@ def send_file(source,device,progress=None,*,detailed=False):
             os.fsync(dest.fileno())
         if partial.stat().st_size!=source.stat().st_size:
             raise ConversionError('写入大小校验失败。')
-        partial.replace(target)
-        if digest(source)!=digest(target):
+        checksum=digest(source)
+        if digest(partial)!=checksum:
             raise ConversionError('USB 回读校验不一致。')
+        if replace_book:
+            _usb_path(device,replace_book)
+        partial.replace(target)
         result={'path':str(target),'size':target.stat().st_size,
-                'sha256':digest(target),'transport':'USB','verified':True}
+                'sha256':checksum,'transport':'USB','verified':True}
         if thumbnail:
             try:
                 from .cover_sync import store_usb_cover
@@ -127,7 +167,7 @@ def send_file(source,device,progress=None,*,detailed=False):
     except BaseException:
         if partial.exists():
             partial.unlink()
-        if target.exists() and target.stat().st_size==0:
+        if not replace_book and target.exists() and target.stat().st_size==0:
             target.unlink()
         raise
 

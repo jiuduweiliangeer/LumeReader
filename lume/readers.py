@@ -35,63 +35,8 @@ def detect_encoding(path, requested='auto'):
         return 'gb18030'
 
 def read_txt(path, layout, ctx):
-    encoding = detect_encoding(path, layout.encoding)
-    book = Book(Path(path).stem)
-    pattern = re.compile(layout.chapter_pattern) if layout.chapter_pattern else CHAPTER_RE
-    title = '正文'
-    paragraphs, pending = [], []
-    length = 0
-    total = max(Path(path).stat().st_size, 1)
-
-    def flush_paragraph():
-        if pending:
-            # CJK soft wraps have no intervening spaces; Latin words do.
-            value = pending[0]
-            for line in pending[1:]:
-                sep = ' ' if value[-1:].isascii() and line[:1].isascii() else ''
-                value += sep + line
-            paragraphs.append('<p>' + escape(value) + '</p>')
-            pending.clear()
-
-    def flush_chapter():
-        nonlocal paragraphs, length
-        flush_paragraph()
-        if paragraphs:
-            book.add_chapter(title, '<h1>' + escape(title) + '</h1>\n' + '\n'.join(paragraphs))
-        paragraphs = []
-        length = 0
-
-    try:
-        with open(path, encoding=encoding, errors='strict') as stream:
-            for index, raw in enumerate(stream):
-                if index % 2000 == 0:
-                    ctx.update(5 + 15 * stream.buffer.tell() / total, f'读取文本 · {index:,} 行')
-                text = raw.strip('\r\n').strip()
-                if not text:
-                    flush_paragraph()
-                    continue
-                text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', text)
-                markdown_heading = Path(path).suffix.lower() == '.md' and re.match(r'^#{1,6}\s+', text)
-                if len(text) <= 100 and (pattern.match(text) or markdown_heading):
-                    flush_chapter()
-                    title = re.sub(r'^#{1,6}\s+', '', text) if markdown_heading else text
-                    continue
-                length += len(text)
-                if layout.join_lines:
-                    pending.append(text)
-                else:
-                    paragraphs.append('<p>' + escape(text) + '</p>')
-                # Bound individual chapter size for e-ink readers and long chapterless files.
-                if length >= 120000:
-                    flush_chapter()
-                    title = re.sub(r'（续 \d+）$', '', title) + f'（续 {len(book.chapters)+1}）'
-            flush_chapter()
-    except UnicodeDecodeError as exc:
-        raise ConversionError('文本解码失败，请在高级设置中指定 UTF-8、GB18030 或 UTF-16。') from exc
-    if not book.chapters:
-        raise ConversionError('文本没有可转换的正文。')
-    book.warnings.append(f'文本编码：{encoding}')
-    return book
+    from .text_layout import read_novel
+    return read_novel(path, layout, ctx, detect_encoding(path, layout.encoding), CHAPTER_RE)
 
 def read_epub(path, layout, ctx):
     with safe_zip(path) as z:
@@ -158,6 +103,9 @@ def read_epub(path, layout, ctx):
             resolved = resolve_href(base,href)
             if resolved and resolved[0] in mapping and resolved[0] not in cover_docs:
                 book.toc.append(TocEntry(label,mapping[resolved[0]]+('#'+resolved[1] if resolved[1] else ''),level))
+        labels_by_href={}
+        for entry in book.toc:
+            labels_by_href.setdefault(entry.href.split('#')[0],[]).append(entry.title)
         for index,(old,_,_) in enumerate(spine):
             ctx.update(5+15*index/len(spine),f'读取 EPUB · {index+1}/{len(spine)}')
             raw = z.read(old)
@@ -176,7 +124,7 @@ def read_epub(path, layout, ctx):
             for el in root.iter():
                 if not isinstance(el.tag,str):
                     continue
-                for attr in ('src','href','poster','{http://www.w3.org/1999/xlink}href'):
+                for attr in ('src','href','poster','xlink:href','{http://www.w3.org/1999/xlink}href'):
                     value = el.get(attr)
                     if value:
                         resolved = resolve_href(old,value)
@@ -184,7 +132,11 @@ def read_epub(path, layout, ctx):
                             el.set(attr,relative_link(new,mapping[resolved[0]],resolved[1]))
                         elif attr == 'src' and not value.startswith('data:'):
                             el.attrib.pop(attr,None)
-            labels = [x.title for x in book.toc if x.href.split('#')[0] == new]
+            for image in root.xpath('.//svg//image[@*]'):
+                ref=image.attrib.pop('xlink:href',None)
+                if ref and not image.get('href'):
+                    image.set('href',ref)
+            labels = labels_by_href.get(new,[])
             headings = root.xpath('.//h1|.//h2|.//h3')
             title = labels[0] if labels else (''.join(headings[0].itertext()).strip() if headings else f'第 {index+1} 节')
             first = next((n for n in root.xpath('.//p|.//h1|.//h2|.//h3') if ''.join(n.itertext()).strip()), None)
@@ -215,8 +167,10 @@ def read_html(path, layout, ctx):
     titles = doc.xpath('//title/text()')
     book = Book(titles[0].strip() if titles else path.stem)
     root = inner_body(text)
+    for style in root.xpath('.//style[not(ancestor::svg or ancestor::math)]'):
+        style.drop_tree()
     # Only load local resources inside the document's directory.
-    chapter = Chapter(book.title,'','text/ch00001.xhtml','\n'.join(doc.xpath('//style/text()')))
+    chapter = Chapter(book.title,'','text/ch00001.xhtml','\n'.join(doc.xpath('//style[not(ancestor::svg or ancestor::math)]/text()')))
     def embedded(value):
         import hashlib,mimetypes
         from urllib.parse import unquote_to_bytes
@@ -236,6 +190,10 @@ def read_html(path, layout, ctx):
             href=embedded(match.group(2))
             return 'url("'+relative_link(chapter.href,href)+'")'
         return re.sub(r'url\(\s*([\'"]?)(data:[^)]*?)\1\s*\)',replace,css,flags=re.I)
+    for image in root.xpath('.//svg//image'):
+        href = image.get('href') or image.get('xlink:href')
+        if href:
+            image.set('src',href)
     for node in root.xpath('.//*[@src]'):
         value = node.get('src')
         if value.lower().startswith('data:'):
@@ -252,6 +210,9 @@ def read_html(path, layout, ctx):
             href = 'assets/' + resolved[0]
             book.resources[href] = Resource(href,local.read_bytes(),mime(href))
             node.set('src',relative_link(chapter.href,href))
+    for image in root.xpath('.//svg//image[@src]'):
+        image.set('href',image.attrib.pop('src'))
+        image.attrib.pop('xlink:href',None)
     for link in doc.xpath('//link[@rel="stylesheet"][@href]'):
         resolved = resolve_href(path.name,link.get('href'))
         if resolved:

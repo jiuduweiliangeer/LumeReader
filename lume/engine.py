@@ -1,6 +1,7 @@
 from __future__ import annotations
 import os
 from pathlib import Path
+import hashlib
 import shutil
 import tempfile
 import time
@@ -70,13 +71,18 @@ def convert(source,output_dir,output_format='epub',layout=None,ctx=None,kindlege
             ctx.check()
             if not staged.is_file() or not staged.stat().st_size:
                 raise ConversionError('转换没有生成有效文件。')
+            if layout.verify_output and output_format!='kfx':
+                from .integrity import verify
+                verify(book,staged,output_format,ctx)
             output_dir.mkdir(parents=True,exist_ok=True)
+            checksum=hashlib.sha256()
             with open(staged,'rb') as src,open(partial,'xb') as dest:
                 while True:
                     ctx.check()
                     block=src.read(1024**2)
                     if not block:
                         break
+                    checksum.update(block)
                     dest.write(block)
                 dest.flush()
                 os.fsync(dest.fileno())
@@ -88,7 +94,7 @@ def convert(source,output_dir,output_format='epub',layout=None,ctx=None,kindlege
                 book.warnings.append('封面已嵌入，但缩略图缓存失败：'+str(exc))
             seconds=time.perf_counter()-started
             result=Result(str(source),str(output),book.title,len(book.chapters),round(seconds,3),
-                          output.stat().st_size,list(dict.fromkeys(book.warnings)))
+                          output.stat().st_size,list(dict.fromkeys(book.warnings)),checksum.hexdigest())
             ctx.update(100,f'完成 · {seconds:.2f} 秒')
             return result
     finally:

@@ -82,7 +82,11 @@ def parse_clippings(data):
         body=clean('\n'.join(lines[2:]).strip())
         if not title or (not body and kind!='bookmark'):skipped+=1;continue
         location=re.search(r'(?:location|loc\.?|位置)\s*[:：#]?\s*([\d,]+(?:\s*[-–]\s*[\d,]+)?)',metadata,re.I)
-        page=re.search(r'(?:page|第)\s*([\d,]+(?:\s*[-–]\s*[\d,]+)?)\s*(?:页|頁)?',metadata,re.I)
+        if not location:
+            location=re.search(r'第\s*([\d,]+(?:\s*[-–]\s*[\d,]+)?)\s*(?:个|個)?位置',metadata)
+        page=re.search(r'page\s*([\d,]+(?:\s*[-–]\s*[\d,]+)?)',metadata,re.I)
+        if not page:
+            page=re.search(r'第\s*([\d,]+(?:\s*[-–]\s*[\d,]+)?)\s*[页頁]',metadata)
         added=re.search(r'(?:Added on|添加于|添加於|新增於|已添加至)\s*(.+)',metadata,re.I)
         records.append(Clipping(title,author,kind,body,location[1] if location else '',page[1] if page else '',added[1].strip() if added else ''))
     return records,skipped

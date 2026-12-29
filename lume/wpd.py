@@ -77,8 +77,17 @@ class Session:
             content_type=str(props.GetGuidValue(self.key(7))).upper()
         except self.com.COMError:
             content_type=''
+        revision=string(5)  # WPD_OBJECT_PERSISTENT_UNIQUE_ID
+        if content_type!='{27E2E392-A111-48E0-AB0C-E17705A05F85}':
+            try:
+                modified=props.GetValue(self.key(19))  # WPD_OBJECT_DATE_MODIFIED
+                if modified.vt in (7,64):  # VT_DATE or VT_FILETIME
+                    value=getattr(modified,'__MIDL____MIDL_itf_PortableDeviceApi_0001_00000001')
+                    revision+=f':{modified.vt}:{value.uhVal}'
+            except (self.com.COMError,AttributeError):
+                pass
         item={'id':object_id,'name':string(12) or string(4),'size':integer(11),
-                'parent':string(3),'is_folder':content_type=='{27E2E392-A111-48E0-AB0C-E17705A05F85}'}
+                'revision':revision,'parent':string(3),'is_folder':content_type=='{27E2E392-A111-48E0-AB0C-E17705A05F85}'}
 
         if object_id=='DEVICE':
             # Some MTP devices expose only a generic friendly name.
@@ -141,20 +150,22 @@ def transfer_error(exc,stage):
         '设备未确认文件保存。请解锁 Kindle、重新连接 USB 后，从已完成列表直接重发，无需重新转换。')
 
 
-def upload(source,device_id,storage_id,progress=None):
+def upload(source,device_id,storage_id,progress=None,replace_book=None,preferred_name=None):
     stage='连接设备'
     def report(message):
         nonlocal stage
         stage=message
         if progress:progress(message)
     try:
+        if replace_book or preferred_name:
+            return _upload(source,device_id,storage_id,report,replace_book,preferred_name)
         return _upload(source,device_id,storage_id,report)
     except ConversionError:raise
     except Exception as exc:
         raise transfer_error(exc,stage) from exc
 
 
-def _upload(source,device_id,storage_id,progress):
+def _upload(source,device_id,storage_id,progress,replace_book=None,preferred_name=None):
     """Create a new object, commit, then read it back and compare SHA-256."""
     source=Path(source)
     progress=progress or (lambda message:None)
@@ -169,21 +180,31 @@ def _upload(source,device_id,storage_id,progress):
                 raise ConversionError('Kindle 存储空间不足。')
         except session.com.COMError:
             pass
-        names={x['name'].casefold() for x in session.children(content,folder['id'])}
-        name=source.name
-        for i in range(1,10000):
-            if name.casefold() not in names: break
-            name=f'{source.stem} ({i}){source.suffix}'
+        if replace_book:
+            from .device_library import _mtp_validate
+            name=_mtp_validate(session,content,folder,replace_book)['name']
         else:
-            raise ConversionError('设备上同名文件过多。')
+            names={x['name'].casefold() for x in session.children(content,folder['id'])}
+            name=preferred_name or source.name
+            stem=Path(name).stem
+            for i in range(1,10000):
+                if name.casefold() not in names: break
+                name=f'{stem} ({i}){source.suffix}'
+            else:
+                raise ConversionError('设备上同名文件过多。')
         props=session.values()
         props.SetStringValue(session.key(3),folder['id'])
         props.SetStringValue(session.key(4),name)
         props.SetStringValue(session.key(12),name)
         props.SetUnsignedLargeIntegerValue(session.key(11),size)
         optimal=ctypes.pointer(ctypes.c_ulong())
-        progress('创建 Kindle 文件')
-        stream,_,_=content.CreateObjectWithPropertiesAndData(props,optimal,ctypes.POINTER(ctypes.c_wchar_p)())
+        if replace_book:
+            progress('更新 Kindle 文件')
+            stream,_=content.QueryInterface(session.port.IPortableDeviceContent2).UpdateObjectWithPropertiesAndData(
+                replace_book.id,props,optimal)
+        else:
+            progress('创建 Kindle 文件')
+            stream,_,_=content.CreateObjectWithPropertiesAndData(props,optimal,ctypes.POINTER(ctypes.c_wchar_p)())
         blocksize=max(4096,min(optimal.contents.value or 65536,1024**2))
         expected=hashlib.sha256()
         copied=0

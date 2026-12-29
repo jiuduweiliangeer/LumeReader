@@ -136,6 +136,7 @@ class DeviceWorkspace:
         self._manual_device=None
         self._library_key=''
         panel,box=card()
+        self.device_box=box
         box.setContentsMargins(16,10,16,10)
         row=QHBoxLayout()
         self.device_status=label('正在检测 Kindle…','Badge')
@@ -164,24 +165,79 @@ class DeviceWorkspace:
     def current_device(self):
         return self.device_combo.currentData() if hasattr(self,'device_combo') else None
 
+    def choose_duplicates(self,names,can_replace):
+        box=QMessageBox(self)
+        box.setWindowTitle('发现同名书籍')
+        box.setText(f'Kindle 或本次任务中有 {len(names)} 个同名文件，如何处理？')
+        hint='只匹配 documents 根目录的同名同格式文件。同批次重复项不会相互覆盖。'
+        if can_replace and self.current_device().kind=='mtp':
+            hint+=' MTP 替换前会在本机备份原书。'
+        box.setInformativeText('\n'.join(names[:5])+('\n…' if len(names)>5 else '')+'\n\n'+hint)
+        box.setDetailedText('\n'.join(names))
+        skip=box.addButton('跳过同名项',QMessageBox.ButtonRole.AcceptRole)
+        both=box.addButton('保留两份',QMessageBox.ButtonRole.ActionRole)
+        replace=box.addButton('替换设备原书',QMessageBox.ButtonRole.DestructiveRole) if can_replace else None
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(skip)
+        box.exec()
+        clicked=box.clickedButton()
+        if clicked is skip:return 'skip'
+        if clicked is both:return 'both'
+        if replace and clicked is replace:return 'replace'
+        return None
+
+    def send_plan(self,targets):
+        from dataclasses import asdict
+        existing={b.name.casefold():b for b in self.library.books if b.path==b.name}
+        seen=set()
+        conflicts=[]
+        for name in targets.values():
+            key=name.casefold()
+            if key in seen or key in existing:
+                conflicts.append(name)
+            seen.add(key)
+        choice='both'
+        if conflicts:
+            choice=self.choose_duplicates(conflicts,any(k in existing for k in seen))
+            if not choice:return {}
+        plan={}
+        seen.clear()
+        for row,name in targets.items():
+            key=name.casefold()
+            if choice=='skip' and (key in seen or key in existing):
+                continue
+            old=existing.get(key) if choice=='replace' and key not in seen else None
+            plan[row]=asdict(old) if old else None
+            seen.add(key)
+        if choice=='skip':
+            self.status.setText(f'已跳过 {len(conflicts)} 个同名文件')
+            self.library.message.setText(self.status.text())
+        return plan
+
     def update_actions(self):
         if not hasattr(self,'send_convert_button'): return
         from .devices import USB_FORMATS
         ready=not self._batch_busy
         connected=bool(self.current_device())
         compatible='.'+str(self.output_format.currentData()) in USB_FORMATS
-        self.convert_button.setEnabled(ready and bool(self.queue.checked_rows()))
-        self.send_convert_button.setEnabled(ready and bool(self.queue.checked_rows()) and connected and compatible
+        checked=self.queue.checked_rows()
+        direct=bool(checked) and all(Path(self.sources[r]).suffix.lower() in USB_FORMATS for r in checked)
+        self.convert_button.setEnabled(ready and bool(checked))
+        self.send_convert_button.setEnabled(ready and bool(checked) and connected and compatible
                                             and not self._device_busy and not self._scanning)
         reason=('连接 Kindle 后可一键转换并发送' if not connected else
                 '此格式请通过亚马逊 Send to Kindle 上传；有线发送请选择 KFX / AZW3' if not compatible else
                 '转换后自动写入 Kindle，并校验文件与封面')
         self.send_convert_button.setToolTip(reason)
-        self.direct_send_button.setEnabled(ready and bool(self.queue.checked_rows()) and connected
+        self.direct_send_button.setToolTip('将原文件直接发送至 Kindle' if direct else '有线直传支持 KFX、AZW3、MOBI、AZW、PDF、TXT，请先转换其他格式')
+        self.direct_send_button.setEnabled(ready and direct and connected
                                            and not self._device_busy and not self._scanning)
         if hasattr(self,'history_send_button'):
-            self.history_send_button.setEnabled(connected and ready and bool(self.history_rows()) and not self._device_busy and not self._scanning)
-            self.history_delete_button.setEnabled(ready and bool(self.history_rows()) and not self._device_busy)
+            rows=self.history_rows()
+            supported=bool(rows) and all(Path(self.history[r]['output']).suffix.lower() in USB_FORMATS for r in rows)
+            self.history_send_button.setToolTip('发送选中的书籍' if supported else '请选择可有线直传的格式')
+            self.history_send_button.setEnabled(connected and ready and supported and not self._device_busy and not self._scanning)
+            self.history_delete_button.setEnabled(ready and bool(rows) and not self._device_busy)
         if hasattr(self,'library'):
             self.library.set_busy(self._device_busy or self._scanning or self._batch_busy)
         self.device_combo.setEnabled(not self._device_busy and ready and not self._scanning)
@@ -350,6 +406,10 @@ class DeviceWorkspace:
         results=[self.history[row] for row in rows]
         device=self.current_device()
         if not results or not device or self._device_busy or self._batch_busy or self._scanning: return
+        plan=self.send_plan({r:Path(self.history[r]['output']).name for r in rows})
+        if not plan:return
+        results=[self.history[r] for r in plan]
+        replacements=list(plan.values())
         def send_batch(progress):
             sent,failed,updates=[],[],[]
             for index,result in enumerate(results):
@@ -358,7 +418,7 @@ class DeviceWorkspace:
                 try:
                     if source.suffix.lower() not in USB_FORMATS:
                         raise ValueError('此格式请使用 Send to Kindle，或先转换成 KFX / AZW3')
-                    receipt=send_file(source,device,lambda text:progress(f'{index+1}/{len(results)} · '+text),detailed=True)
+                    receipt=send_file(source,device,lambda text:progress(f'{index+1}/{len(results)} · '+text),detailed=True,replace_book=replacements[index])
                     sent.append(receipt['path'])
                     updates.append({'output':str(source),'device_path':receipt['path'],'transfer_warnings':receipt['warnings']})
                 except Exception as exc:

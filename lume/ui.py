@@ -5,8 +5,8 @@ from pathlib import Path
 import sys
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QFont, QFontDatabase, QColor, QDesktopServices, QPixmap, QIcon
-from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QFrame,QLabel,QPushButton,QVBoxLayout,
-    QHBoxLayout,QGridLayout,QStackedWidget,QTableWidgetItem,QFileDialog,QComboBox,QDoubleSpinBox,
+from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,
+    QHBoxLayout,QStackedWidget,QTableWidgetItem,QFileDialog,QComboBox,
     QCheckBox,QLineEdit,QProgressBar,QPlainTextEdit,QMessageBox,QScrollArea,QTabWidget,QFormLayout,QMenu,QDialog,QTextBrowser)
 from .model import Layout
 from .paths import APP_ROOT
@@ -14,15 +14,16 @@ from . import __version__
 from .storage import ROOT,load_json,save_json,settings
 from .util import format_size
 from .readers import INPUTS,detect_encoding
-from .ui_parts import STYLE,label,button,card,table,DropZone,ReaderPreview,check_all_control
+from .ui_parts import STYLE,label,button,card,table,DropZone,check_all_control
 from .jobs import Task,QueueRunner
 from .ui_library import DeviceWorkspace,LibraryPanel
 from .ui_theme import FileDialogs as QFileDialog,apply_theme
 
 from .ui_upgrade import UpgradeControls
-from .presets import PRESETS
+from .ui_txt import TextComparison,ModeStrip,mode_guide
+from .ui_style import StyleControls,Stepper
 
-class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
+class MainWindow(StyleControls,UpgradeControls,DeviceWorkspace,QMainWindow):
     def __init__(self,files=None):
         super().__init__()
         self.config=settings()
@@ -41,8 +42,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.runner.finished.connect(self.batch_finished)
         self.setWindowTitle('轻阅 Lume · 电子书工作台')
         self.setWindowIcon(QIcon(str(APP_ROOT/'lume'/'assets'/'lume.ico')))
-        self.resize(1340,900)
-        self.setMinimumSize(1180,800)
+        self.setMinimumSize(800,540)
+        area=self.screen().availableGeometry()
+        self.resize(min(1340,area.width()-32),min(900,area.height()-70))
         root=QWidget()
         root.setObjectName('Root')
         self.setCentralWidget(root)
@@ -59,6 +61,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.build_history()
         self.build_clippings()
         self.build_settings()
+        self._layout_key=None
+        self.adapt_workspace()
         self.kindlegen.editingFinished.connect(self.compiler_changed)
         self.compiler_changed()
         self.fill_fonts()
@@ -80,7 +84,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         box.setContentsMargins(24,22,24,20)
         box.setSpacing(14)
         box.addWidget(label(title,'Title'))
-        box.addWidget(label(subtitle,'Muted'))
+        w.subtitle=label(subtitle,'Muted')
+        box.addWidget(w.subtitle)
         self.stack.addWidget(w)
         return box
 
@@ -92,15 +97,16 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.workspace_tabs.tabBar().setMinimumWidth(300)
         self.workspace_tabs.tabBar().setExpanding(False)
         local=QWidget()
-        row=QHBoxLayout(local)
+        self.local_row=row=QHBoxLayout(local)
         row.setContentsMargins(0,12,0,0)
         row.setSpacing(18)
-        main=QVBoxLayout()
-        drop=DropZone()
+        self.local_column=main=QVBoxLayout()
+        self.drop=drop=DropZone()
         drop.files.connect(self.add_files)
         drop.clicked.connect(self.choose_files)
         main.addWidget(drop)
-        panel,q=card()
+        panel,self.queue_box=card()
+        q=self.queue_box
         head=QHBoxLayout()
         self.queue_label=label('本地书籍  /  0 本','Section')
         head.addWidget(self.queue_label)
@@ -117,8 +123,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         head.addWidget(self.clear_button)
         q.addLayout(head)
         self.queue=table(['书籍','格式','大小','状态'])
-        self.queue.setMinimumHeight(130)
-        self.queue.itemSelectionChanged.connect(self.select_preview)
+        self.queue.setMinimumHeight(86)
+        self.queue.currentCellChanged.connect(self.select_preview)
         self.queue.checkedChanged.connect(self.queue_checks_changed)
         self.queue_all=check_all_control(self.queue)
         head.insertWidget(0,self.queue_all)
@@ -127,10 +133,12 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         q.addWidget(self.empty)
         main.addWidget(panel,1)
-        panel,export=card()
+        panel,self.export_box=card()
+        export=self.export_box
         outrow=QHBoxLayout()
         outrow.addWidget(label('输出格式','Section'))
         self.output_format=QComboBox()
+        self.output_format.setObjectName('BookFormat')
         for fmt,text in [('epub','EPUB · 通用 / 无线发送'),('azw3','AZW3 · Kindle 兼容'),
                          ('kfx','KFX · Kindle 增强排版'),('mobi','MOBI · 双格式兼容'),
                          ('pdf','PDF · 设备页面'),('txt','TXT · 纯文本'),
@@ -155,6 +163,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         main.addWidget(panel)
         footer=QHBoxLayout()
         self.status=label('支持批量添加 · 可拖入整个文件夹','Muted',True)
+        self.status.setMaximumHeight(34)
         main.addWidget(self.status)
         footer.addStretch()
         self.cancel_button=button('取消',self.runner.cancel)
@@ -175,97 +184,75 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.progress.setFixedHeight(6)
         main.addWidget(self.progress)
         row.addLayout(main,1)
-        inspector,ins=card()
-        inspector.setFixedWidth(320)
-        ins.addWidget(label('阅读样式','Section'))
-        self.preset_combo=QComboBox()
-        for key,profile in PRESETS.items():self.preset_combo.addItem(profile['name'],key)
-        self.preset_combo.currentIndexChanged.connect(self.use_preset)
-        ins.addWidget(self.preset_combo)
-        tabs=QTabWidget()
-        sw=QWidget()
-        sl=QVBoxLayout(sw)
-        sl.setContentsMargins(0,14,0,0)
-        sl.setSpacing(13)
-        grid=QGridLayout()
-        grid.setSpacing(12)
-        self.spins={}
-        for i,(key,text,lo,hi,step,suffix) in enumerate([
-            ('font_size','字号基准 / PDF',10,40,1,' px'),('line_height','行间距',1,3,.05,' 倍'),
-            ('paragraph_gap','段后距离',0,3,.05,' em'),('indent','首行缩进',0,4,.5,' 字')]):
-            column=QVBoxLayout()
-            column.addWidget(label(text,'Muted'))
-            spin=QDoubleSpinBox()
-            spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
-            spin.setRange(lo,hi)
-            spin.setSingleStep(step)
-            spin.setDecimals(2 if step<1 else 0)
-            spin.setSuffix(suffix)
-            spin.valueChanged.connect(self.update_preview)
-            self.spins[key]=spin
-            column.addWidget(spin)
-            grid.addLayout(column,i//2,i%2)
-        sl.addLayout(grid)
-        self.indent_mode=QComboBox()
-        for text,value in [('只补齐没有缩进的段落','missing'),('统一所有正文段落缩进','all'),('取消首行缩进','none')]:
-            self.indent_mode.addItem(text,value)
-        self.indent_mode.currentIndexChanged.connect(self.update_preview)
-        sl.addWidget(self.indent_mode)
-        self.alignment=QComboBox()
-        self.alignment.addItem('两端对齐','justify')
-        self.alignment.addItem('左对齐','left')
-        self.alignment.currentIndexChanged.connect(self.update_preview)
-        sl.addWidget(self.alignment)
-        sl.addSpacing(6)
-        sl.addWidget(label('嵌入字体','Section'))
-        self.font_combo=QComboBox()
-        self.font_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.font_combo.currentIndexChanged.connect(self.font_changed)
-        sl.addWidget(self.font_combo)
-        sl.addWidget(button('选择 TTF / OTF 字体文件…',self.choose_font))
-        self.subset=QCheckBox('只嵌入本书用到的字形')
-        self.subset.setChecked(True)
-        sl.addWidget(self.subset)
-        sl.addWidget(label('Kindle 阅读时请选择“出版商字体”。AZW3 字号随设备设置缩放；此处调整默认比例。','Muted',True))
-        sl.addWidget(button('恢复当前预设默认值',self.use_preset,'Quiet'))
-        sl.addStretch()
-        style_scroll=QScrollArea()
-        style_scroll.setWidgetResizable(True)
-        style_scroll.setWidget(sw)
-        tabs.addTab(style_scroll,'排版')
-        pw=QWidget()
-        pl=QVBoxLayout(pw)
-        pl.setContentsMargins(0,10,0,0)
-        self.preview=ReaderPreview()
-        pl.addWidget(self.preview,1)
-        pl.addWidget(label('排版示意 · 实际效果随 Kindle 阅读设置变化','Muted',True))
-        tabs.addTab(pw,'预览')
-        cw=QWidget()
-        cl=QVBoxLayout(cw)
-        cl.setContentsMargins(0,14,0,0)
-        self.cover_preview=QLabel('保留原书封面')
-        self.cover_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_preview.setMinimumHeight(300)
-        self.cover_preview.setStyleSheet('background:#f0f4f1;border:1px dashed #bccfc3;border-radius:10px;color:#7c8986;')
-        cl.addWidget(self.cover_preview,1)
-        self.cover_path=QLineEdit()
-        self.cover_path.setReadOnly(True)
-        self.cover_path.setPlaceholderText('未选图片 · 保留原书封面')
-        cl.addWidget(self.cover_path)
-        cl.addWidget(button('选择封面图片…',self.choose_cover,'Primary'))
-        cl.addWidget(button('清除选择 · 保留原书封面',lambda:self.set_cover(''),'Quiet'))
-        cl.addWidget(label('单本转换使用当前封面；批量转换时可选择逐本设置。直接发送保留原文件。','Muted',True))
-        cover_scroll=QScrollArea()
-        cover_scroll.setWidgetResizable(True)
-        cover_scroll.setWidget(cw)
-        tabs.addTab(cover_scroll,'封面')
-        ins.addWidget(tabs,1)
-        ins.addWidget(label('自动识别章节  ·  生成可导航目录','Muted'))
-        row.addWidget(inspector)
+        self.build_inspector()
+        row.addWidget(self.inspector,0,Qt.AlignmentFlag.AlignTop)
         self.workspace_tabs.addTab(local,'本地书籍')
         self.library=LibraryPanel(self)
         self.workspace_tabs.addTab(self.library,'Kindle 书架')
+        self.style_page=QWidget()
+        self.narrow_style=QVBoxLayout(self.style_page)
+        self.narrow_style.setContentsMargins(0,6,0,0)
+        self.workspace_tabs.addTab(self.style_page,'阅读样式')
+        self.workspace_tabs.setTabVisible(2,False)
         page.addWidget(self.workspace_tabs,1)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.adapt_workspace()
+
+    def compact_workspace(self):
+        return self.height()<900 or self.width()-self.sidebar.width()<1050
+
+    def adapt_workspace(self):
+        if not hasattr(self,'_layout_key'):
+            return
+        available=self.width()-self.sidebar.width()
+        compact=self.compact_workspace()
+        short=self.height()<700
+        narrow=available<925
+        side_width=max(330,min(432,round(available*.31)))
+        settings_gutter=max(0,(available-1120)//2)
+        key=compact,short,narrow,side_width,available<790,self.height()>=740,settings_gutter
+        if key==self._layout_key:
+            return
+        self._layout_key=key
+        margin=14 if compact else 24
+        gap=7 if short else 10 if compact else 14
+        for index in range(self.stack.count()):
+            box=self.stack.widget(index).layout()
+            inset=max(margin,settings_gutter) if index==3 else margin
+            box.setContentsMargins(inset,gap,inset,gap)
+            box.setSpacing(gap)
+            self.stack.widget(index).subtitle.setVisible(not compact)
+        self.local_row.setContentsMargins(0,gap,0,0)
+        self.local_row.setSpacing(12 if compact else 18)
+        self.local_column.setSpacing(gap)
+        self.drop.setVisible(not compact and not self.sources)
+        self.empty.setVisible(not self.sources and self.height()>=740)
+        self.hint.setVisible(not short)
+        self.device_box.setContentsMargins(*((10,5,10,5) if short else (16,10,16,10)))
+        self.queue.verticalHeader().setDefaultSectionSize(44 if compact else 58)
+        self.device_combo.setMinimumWidth(118 if available<790 else 190)
+        self.device_model.setMinimumWidth(140 if available<790 else 190)
+        self.manual_button.setText('指定目录' if available<790 else '指定设备目录')
+        for layout in (self.queue_box,self.export_box):
+            layout.setSpacing(gap)
+            layout.setContentsMargins(*((12,8,12,8) if compact else (20,18,20,18)))
+        if narrow!=self.workspace_tabs.isTabVisible(2):
+            if narrow:
+                self.narrow_style.addWidget(self.inspector,0,Qt.AlignmentFlag.AlignTop)
+                self.workspace_tabs.setTabVisible(2,True)
+            else:
+                if self.workspace_tabs.currentIndex()==2:
+                    self.workspace_tabs.setCurrentIndex(0)
+                self.local_row.addWidget(self.inspector,0,Qt.AlignmentFlag.AlignTop)
+                self.workspace_tabs.setTabVisible(2,False)
+            self.inspector.show()
+        if narrow:
+            self.inspector.setMinimumWidth(0)
+            self.inspector.setMaximumWidth(16777215)
+        else:
+            self.inspector.setFixedWidth(side_width)
 
     def build_history(self):
         page=self.page('已完成','勾选记录以批量发送或删除')
@@ -312,12 +299,17 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         update_row.addWidget(self.update_status,1)
         self.updates_button=button('检测更新',self.check_updates)
         update_row.addWidget(self.updates_button)
+        self.save_options=button('保存设置',self.save_settings,'Primary')
+        self.save_options.setToolTip('保存设置并刷新字体列表')
+        update_row.addWidget(self.save_options)
         page.addLayout(update_row)
         scroll=QScrollArea()
+        scroll.setObjectName('Options')
         scroll.setWidgetResizable(True)
         panel,layout=card()
         form=QFormLayout()
-        form.setVerticalSpacing(16)
+        form.setVerticalSpacing(12)
+        form.setHorizontalSpacing(14)
         self.kfx_mode=QComboBox()
         for title,value in (('自动 · 发送时适配设备','auto'),
                             ('旧款 Kindle / Voyage · 书架封面兼容','legacy'),
@@ -331,27 +323,48 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         for value in ('auto','utf-8','utf-8-sig','gb18030','utf-16','big5'):
             self.encoding.addItem('自动检测' if value=='auto' else value,value)
         self.encoding.setCurrentIndex(max(0,self.encoding.findData(self.config['layout'].get('encoding','auto'))))
-        form.addRow('TXT 文本编码',self.encoding)
-        self.join_lines=QCheckBox('连续行合并为段落（以空行分段）')
-        self.join_lines.setChecked(self.config['layout'].get('join_lines',False))
-        form.addRow('硬换行文本',self.join_lines)
+        form.insertRow(0,'TXT 文本编码',self.encoding)
+        self.txt_mode=ModeStrip()
+        saved=self.config['layout']
+        mode='blank' if saved.get('join_lines') else saved.get('txt_mode','smart')
+        self.txt_mode.setCurrentIndex(max(0,self.txt_mode.findData(mode)))
+        txt_header=QHBoxLayout()
+        txt_header.addWidget(label('TXT 排版','Section'))
+        self.txt_help=mode_guide()
+        txt_header.addWidget(self.txt_help)
+        txt_header.addStretch()
+        layout.addLayout(txt_header)
+        modes=QHBoxLayout()
+        modes.setSpacing(12)
+        modes.addWidget(self.txt_mode,1)
+        self.compare_button=button('对照预览',self.preview_txt)
+        modes.addWidget(self.compare_button)
+        modes.addStretch(0)
+        layout.addLayout(modes)
+        self.txt_mode.currentIndexChanged.connect(self.select_preview)
+        self.encoding.currentIndexChanged.connect(self.select_preview)
+        self.verify_output=QCheckBox('转换后核对正文与插图，在已完成中显示异常')
+        self.verify_output.setChecked(saved.get('verify_output',True))
+        form.addRow('完整性检查',self.verify_output)
         self.chapter_pattern=QLineEdit(self.config['layout'].get('chapter_pattern',''))
         self.chapter_pattern.setPlaceholderText('留空自动识别中文章节、卷、Chapter 等')
-        form.addRow('自定义章节正则',self.chapter_pattern)
+        form.insertRow(1,'自定义章节正则',self.chapter_pattern)
         self.pdf_mode=QComboBox()
         for title,value in (('自动：复杂页面保留原貌','auto'),('文字重排：应用字体与段落设置','reflow'),('保留原页：全部按图片导入','pages')):
             self.pdf_mode.addItem(title,value)
         self.pdf_mode.setCurrentIndex(max(0,self.pdf_mode.findData(self.config['layout'].get('pdf_mode','auto'))))
         form.addRow('PDF 导入方式',self.pdf_mode)
         form.addRow('',label('原页图片保留图表和位置；图片内文字不应用字体、缩进和行距。','Muted',True))
-        self.pdf_margin=QDoubleSpinBox()
-        self.pdf_margin.setRange(8,50)
-        self.pdf_margin.setSuffix(' pt')
+        margin_control=Stepper('PDF 页面留白',8,50,1,' pt')
+        margin_control.setFixedWidth(170)
+        self.pdf_margin=margin_control.value
+        self.pdf_margin.setDecimals(2)
         self.pdf_margin.setValue(self.config['layout'].get('margin',18))
-        form.addRow('PDF 页面留白',self.pdf_margin)
+        form.addRow('PDF 页面留白',margin_control)
         self.kindlegen=QLineEdit(self.config.get('kindlegen',''))
         self.kindlegen.setPlaceholderText('留空使用内置组件，也可指定 kindlegen.exe')
         row=QHBoxLayout()
+        row.setSpacing(8)
         row.addWidget(self.kindlegen,1)
         row.addWidget(button('浏览',self.choose_kindlegen))
         form.addRow('自定义编译器（可选）',row)
@@ -360,7 +373,6 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.font_dir=QLineEdit(self.config['font_dir'])
         form.addRow('字体文件夹',self.font_dir)
         layout.addLayout(form)
-        layout.addWidget(button('保存设置并刷新字体列表',self.save_settings,'Primary'))
         layout.addSpacing(12)
         layout.addWidget(label('格式与能力','Section'))
         layout.addWidget(label('EPUB / TXT / HTML / PDF / FB2：本地转换。\n'
@@ -378,8 +390,28 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         links.addStretch()
         layout.addLayout(links)
         layout.addWidget(label('Lume Reader '+__version__+' · AGPL-3.0-only\nCopyright © 2026 Lume Reader contributors.\n按开源协议提供源代码，软件不提供担保。','Muted',True))
-        scroll.setWidget(panel)
+        container=QWidget()
+        body=QVBoxLayout(container)
+        body.setContentsMargins(0,0,0,0)
+        body.addWidget(panel)
+        body.addStretch(1)
+        scroll.setWidget(container)
         page.addWidget(scroll,1)
+
+    def preview_txt(self):
+        row=self.queue.currentRow()
+        path=self.sources[row] if 0<=row<len(self.sources) else ''
+        if not path.lower().endswith('.txt'):
+            path=next((self.sources[r] for r in self.queue.checked_rows()
+                       if self.sources[r].lower().endswith('.txt')),'')
+        if not path:
+            path,_=QFileDialog.getOpenFileName(self,'选择 TXT',self.config['last_input'],'文本 (*.txt)')
+        if not path:
+            return
+        dialog=TextComparison(self,path)
+        dialog.refresh()
+        dialog.exec()
+        dialog.deleteLater()
 
     def check_updates(self):
         from .updates import fetch_latest_release
@@ -405,8 +437,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
     def show_document(self,filename):
         dialog=QDialog(self)
         dialog.setWindowTitle('轻阅 · '+('使用说明' if filename=='README.md' else '开源协议'))
-        dialog.resize(950,760)
-        dialog.setMinimumSize(850,600)
+        area=self.screen().availableGeometry()
+        dialog.setMinimumSize(540,380)
+        dialog.resize(min(950,area.width()-32),min(760,area.height()-70))
         layout=QVBoxLayout(dialog)
         from .help_view import DocumentBrowser
         browser=DocumentBrowser()
@@ -437,12 +470,13 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         data.update({key:spin.value() for key,spin in self.spins.items()})
         data.update(indent_mode=self.indent_mode.currentData(),alignment=self.alignment.currentData(),
                     font_path=self.font_combo.currentData() or '',subset_font=self.subset.isChecked(),
-                    cover_path='' if self._individual_covers else self.cover_path.text(),
+                    cover_path='' if self._individual_covers else self.cover_source,
                     screen_profile=self.preset_combo.currentData() or 'paperwhite6')
         from .fonts import allow_subset
         data['subset_font']=data['subset_font'] and allow_subset(data['font_path'])
         if hasattr(self,'encoding'):
-            data.update(encoding=self.encoding.currentData(),join_lines=self.join_lines.isChecked(),
+            data.update(encoding=self.encoding.currentData(),join_lines=self.txt_mode.currentData()=='blank',
+                        txt_mode=self.txt_mode.currentData(),verify_output=self.verify_output.isChecked(),
                         chapter_pattern=self.chapter_pattern.text().strip(),margin=self.pdf_margin.value(),
                         kfx_mode=self.kfx_mode.currentData(),pdf_mode=self.pdf_mode.currentData())
         return Layout(**data)
@@ -479,6 +513,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.font_id=-1
         self.preview.family='Microsoft YaHei'
         path=self.font_combo.currentData()
+        self.font_combo.setToolTip(self.font_combo.currentText()+('  ·  '+str(path) if path else ''))
         from .fonts import allow_subset
         allowed=allow_subset(path or '')
         self.subset.setEnabled(allowed)
@@ -495,18 +530,28 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
             self.preview.options=self.layout_options()
             self.preview.update()
 
-    def select_preview(self):
+    def select_preview(self,*args):
         row=self.queue.currentRow()
+        self.preview.reset_text()
         if not 0<=row<len(self.sources): return
         path=Path(self.sources[row])
         if path.suffix.lower() in ('.txt','.md'):
             try:
-                with open(path,encoding=detect_encoding(path),errors='replace') as f: text=f.read(2800)
-                lines=[s.strip() for s in text.splitlines() if s.strip()]
+                from .text_layout import paragraphs,CHAPTER
+                layout=self.layout_options()
+                with open(path,encoding=detect_encoding(path,layout.encoding),errors='replace') as f: text=f.read(2800)
+                lines=paragraphs(text.splitlines(),layout.txt_mode if path.suffix.lower()=='.txt' else 'original')
                 self.preview.title=path.stem
-                self.preview.paragraphs=[s for s in lines if len(s)>22][:4] or lines[:4]
+                # Keep the chapter heading separate from body indentation in both previews.
+                heading=next((i for i,line in enumerate(lines[:-1]) if len(line)<=65 and CHAPTER.match(line)),None)
+                if heading is not None and not layout.chapter_pattern:
+                    self.preview.title=lines[heading]
+                    start=heading+1
+                else:
+                    start=next((i for i,line in enumerate(lines) if len(line)>22),0)
+                self.preview.paragraphs=lines[start:start+16]
                 self.preview.update()
-            except OSError: pass
+            except (OSError,UnicodeError): pass
 
     def choose_files(self):
         paths,_=QFileDialog.getOpenFileNames(self,'添加书籍',self.config['last_input'],
@@ -540,6 +585,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         paths=expanded
         rejected=[]
         existing={value.casefold() for value in self.sources}
+        additions=[]
         for value in paths:
             path=Path(value)
             if not path.is_file() or path.suffix.lower().lstrip('.') not in INPUTS:
@@ -548,33 +594,43 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
             full=str(path.resolve())
             if full.casefold() in existing: continue
             existing.add(full.casefold())
+            additions.append((path,full,path.stat().st_size))
+        first=len(self.sources)
+        self.queue.blockSignals(True)
+        self.queue.setRowCount(first+len(additions))
+        for row,(path,full,size) in enumerate(additions,first):
             self.sources.append(full)
-            row=self.queue.rowCount()
-            self.queue.insertRow(row)
-            for col,text in enumerate((path.stem,path.suffix[1:].upper(),format_size(path.stat().st_size),'待转换')):
+            for col,text in enumerate((path.stem,path.suffix[1:].upper(),format_size(size),'待转换')):
                 item=QTableWidgetItem(text)
                 item.setToolTip(full)
                 if col==0: item.setCheckState(Qt.CheckState.Checked)
                 if col==1: item.setForeground(QColor('#52806e'))
                 self.queue.setItem(row,col,item)
-        self.queue_checks_changed()
-        self.empty.setVisible(not self.sources)
-        if self.sources and self.queue.currentRow()<0: self.queue.selectRow(0)
+        self.queue.blockSignals(False)
+        self.queue.checkedChanged.emit()
+        self.empty.setVisible(not self.sources and self.height()>=740)
+        if self.sources and self.queue.currentRow()<0:
+            self.queue.selectRow(0)
+            self.select_preview()
         self.update_actions()
         if rejected: QMessageBox.information(self,'未添加的文件','格式不受支持：\n'+'\n'.join(rejected[:10]))
 
     def queue_checks_changed(self):
+        self.drop.setVisible(not self.sources and not self.compact_workspace())
         self.queue_label.setText(f'本地书籍 / {len(self.sources)} 本 · 已选 {len(self.queue.checked_rows())} 本')
         self.update_actions()
 
     def remove_selected(self):
         if self._batch_busy: return
+        self.queue.blockSignals(True)
         for row in reversed(self.queue.checked_rows()):
             self.book_covers.pop(self.sources[row],None)
             self.sources.pop(row)
             self.queue.removeRow(row)
-        self.queue_checks_changed()
-        self.empty.setVisible(not self.sources)
+        self.queue.blockSignals(False)
+        self.select_preview()
+        self.queue.checkedChanged.emit()
+        self.empty.setVisible(not self.sources and self.height()>=740)
         self.update_actions()
 
     def clear_queue(self):
@@ -582,8 +638,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.sources.clear()
         self.book_covers.clear()
         self.queue.setRowCount(0)
+        self.select_preview()
         self.queue_label.setText('本地书籍  /  0 本')
-        self.empty.show()
+        self.empty.setVisible(self.height()>=740)
         self.queue.checkedChanged.emit()
         self.update_actions()
 
@@ -610,16 +667,17 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         if path: self.set_cover(path)
 
     def set_cover(self,path):
-        self.cover_path.setText(path)
+        self.cover_source=path
+        self.cover_path.setText(Path(path).name if path else '')
+        self.cover_path.setCursorPosition(0)
         self.cover_path.setToolTip(path)
-        self.cover_preview.clear()
-        if path:
-            pixmap=QPixmap(path)
-            if not pixmap.isNull():
-                self.cover_preview.setPixmap(pixmap.scaled(260,350,Qt.AspectRatioMode.KeepAspectRatio,
-                                                         Qt.TransformationMode.SmoothTransformation))
-                return
-        self.cover_preview.setText('保留原书封面')
+        image=QPixmap(path) if path else QPixmap()
+        self.cover_preview.show_cover(image,'无图' if path else '原书')
+        self.cover_path.setVisible(bool(path))
+        self.cover_default.setVisible(not path)
+        self.cover_clear.setEnabled(bool(path))
+        self.inspector.updateGeometry()
+        self.style_scroll.fit_cover()
 
     def choose_kindlegen(self):
         path,_=QFileDialog.getOpenFileName(self,'选择 KindleGen',str(ROOT.parent),'KindleGen (kindlegen.exe)')
@@ -655,11 +713,12 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
                                kindlegen=self.kindlegen.text().strip(),font_dir=self.font_dir.text().strip(),
                                format=self.output_format.currentData())
             self.config.pop('individual_covers',None)
-            self.config['layout']['cover_path']=self.cover_path.text()
+            self.config['layout']['cover_path']=self.cover_source
             save_json('settings.json',self.config)
             if notify:
                 self.fill_fonts()
                 self.status.setText('设置已保存')
+                self.update_status.setText('设置已保存')
             return True
         except Exception as e:
             QMessageBox.warning(self,'设置有误',str(e))
@@ -679,8 +738,26 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         if fmt in ('azw3','mobi') and hasattr(self,'_compiler_path'):
             hint+=' 转换组件已就绪。' if self._compiler_path else ' 请在设置中配置转换组件。'
         self.hint.setText(hint)
+        self.output_format.setToolTip(hint)
         self.show_recommendation()
         self.update_actions()
+
+    def plan_queue(self,fmt=None):
+        from .util import safe_name
+        from .devices import USB_FORMATS
+        names={}
+        for row in self._batch_rows:
+            source=Path(self.sources[row])
+            if not fmt and source.suffix.lower() not in USB_FORMATS:
+                self.status.setText('所选书籍含不支持直传的格式，请先转换。')
+                return {}
+            names[row]=safe_name(source.stem)+'.'+fmt if fmt else source.name
+        plan=self.send_plan(names)
+        if plan:
+            for row in set(names)-set(plan):
+                self.queue.item(row,3).setText('已跳过同名文件')
+        self._batch_rows=list(plan)
+        return plan
 
     def start_direct_send(self):
         if self._batch_busy or self._device_busy or self._scanning or not self.sources: return
@@ -688,6 +765,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         if not device: return
         self._batch_rows=self.queue.checked_rows()
         if not self._batch_rows: return
+        plan=self.plan_queue()
+        if not plan:return
         self._batch_send=True
         self._batch_direct=True
         self._batch_results={}
@@ -697,7 +776,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         for row in self._batch_rows:
             self.queue.item(row,3).setText('等待发送')
             self.queue.item(row,3).setToolTip('')
-        jobs=[{'source':self.sources[row],'operation':'send','send_to':asdict(device),
+        jobs=[{'source':self.sources[row],'operation':'send','send_to':asdict(device),'replace_book':plan[row],
                'output_dir':str(ROOT/'output'),'_row':row} for row in self._batch_rows]
         self.runner.start(jobs)
 
@@ -710,6 +789,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
             if '.'+self.output_format.currentData() not in USB_FORMATS: return
         self._batch_rows=self.queue.checked_rows()
         if not self._batch_rows: return
+        if send:
+            plan=self.plan_queue(self.output_format.currentData())
+            if not plan:return
         self._individual_covers=False
         if len(self._batch_rows)>1 and self.output_format.currentData()!='txt':
             choice=self.choose_batch_cover_mode(len(self._batch_rows))
@@ -734,7 +816,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         jobs=[{'source':self.sources[row],'format':self.output_format.currentData(),'output_dir':self.config['output'],
                'layout':layouts[row],'kindlegen':self.config['kindlegen'],'_row':row} for row in self._batch_rows]
         if send:
-            for job in jobs: job['send_to']=asdict(device)
+            for job in jobs:
+                job['send_to']=asdict(device)
+                job['replace_book']=plan[job['_row']]
         for row in self._batch_rows:
             self.queue.item(row,3).setText('等待处理')
             self.queue.item(row,3).setToolTip('')
@@ -745,6 +829,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         for b in (self.add_button,self.remove_button,self.clear_button): b.setEnabled(not value)
         self.cancel_button.setEnabled(value)
         self.output_format.setEnabled(not value)
+        self.txt_mode.setEnabled(not value)
+        self.compare_button.setEnabled(not value)
         self.preset_combo.setEnabled(not value)
         self.update_actions()
 
@@ -763,7 +849,9 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.history.insert(0,result)
         self.history=self.history[:200]
         save_json('history.json',self.history)
-        self.refresh_history()
+        # Keep recovery records current, but avoid rebuilding a hidden table for every book.
+        if not self._batch_busy or self.history_table.isVisible():
+            self.refresh_history()
 
     def job_converted(self,row,result):
         self._batch_results[row]=result
@@ -802,6 +890,7 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         self.queue.item(row,3).setForeground(QColor('#ad6a55'))
 
     def batch_finished(self,cancelled):
+        self.refresh_history()
         self._individual_covers=False
         self.busy(False)
         self.apply_recommendation()
@@ -828,6 +917,8 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         for row,r in enumerate(self.history):
             mode=('发送失败' if r.get('send_error') else '直接发送' if r.get('operation')=='send'
                   else '转换并发送' if r.get('device_path') else '转换')
+            if any(w.startswith(('完整性检查','目录检查')) for w in r.get('warnings',[])):
+                mode+=' · 请核对'
             texts=[Path(r['output']).name,mode,f"{r['seconds']:.2f} 秒",format_size(r['size']),
                    '—' if r.get('operation')=='send' else f"{r['chapters']} 节"]
             for col,text in enumerate(texts):
@@ -855,11 +946,11 @@ class MainWindow(UpgradeControls,DeviceWorkspace,QMainWindow):
         selected=[self.history[row] for row in self.history_rows()]
         if not selected or self._batch_busy or self._device_busy: return
         removable=[r for r in selected if r.get('operation')!='send'
-                   and Path(r['output']).resolve()!=Path(r['source']).resolve() and Path(r['output']).is_file()]
+                   and r.get('sha256') and Path(r['output']).resolve()!=Path(r['source']).resolve() and Path(r['output']).is_file()]
         dialog=QMessageBox(self)
         dialog.setWindowTitle('删除已完成记录')
         dialog.setText(f'删除选中的 {len(selected)} 条记录？')
-        dialog.setInformativeText('原始导入书籍和 Kindle 上的书籍会保留。')
+        dialog.setInformativeText('原始导入书籍、Kindle 书籍和没有校验记录的旧版输出文件会保留。')
         checkbox=QCheckBox(f'同时移除 {len(removable)} 个转换输出文件（先保存到回收目录）')
         checkbox.setChecked(bool(removable))
         checkbox.setEnabled(bool(removable))

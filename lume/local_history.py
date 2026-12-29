@@ -27,7 +27,8 @@ def trash_outputs(results,destination,progress=None):
         try:
             if output.is_symlink() or not output.is_file():
                 raise ValueError('文件位置已变化，未删除')
-            if output.stat().st_size!=record['size']:
+            if (output.stat().st_size!=record['size'] or
+                    (record.get('sha256') and digest(output)!=record['sha256'])):
                 raise ValueError('文件已修改，未删除')
             backup=reserve_output(destination,output.stem,output.suffix.lstrip('.'))
             if destination not in backup.resolve().parents:
@@ -35,10 +36,12 @@ def trash_outputs(results,destination,progress=None):
             progress('备份转换结果：'+output.name)
             shutil.copyfile(output,backup)
             value=digest(output)
-            if digest(backup)!=value:
+            if digest(backup)!=value or (record.get('sha256') and value!=record['sha256']):
                 raise ValueError('备份校验不一致，未删除')
             moved.append({'source':str(resolved),'backup':str(backup),'sha256':value,'removed':False})
             save()
+            if output.is_symlink() or output.resolve()!=resolved or digest(output)!=value:
+                raise ValueError('备份期间文件发生变化，未删除')
             output.unlink()
             moved[-1]['removed']=True
             save()

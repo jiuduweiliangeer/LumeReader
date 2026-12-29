@@ -1,6 +1,6 @@
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal
+from PyQt6.QtCore import Qt, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import QPainter, QColor, QFont, QTextDocument, QTextCursor, QTextBlockFormat, QTextCharFormat
-from PyQt6.QtWidgets import (QFrame, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QSizePolicy,QFrame, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
                             QTableWidget, QAbstractItemView, QHeaderView)
 from .model import Layout
 
@@ -189,27 +189,72 @@ class DropZone(QFrame):
         self.files.emit([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
         e.acceptProposedAction()
 
+class CoverPreview(QLabel):
+    # The current pixmap must not set the container's minimum width.
+    def __init__(self,text=''):
+        super().__init__(text)
+        self.source=None
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
+
+    def show_cover(self,pixmap,placeholder):
+        self.source=pixmap if not pixmap.isNull() else None
+        if self.source is None:
+            self.setText(placeholder)
+        else:
+            self.fit_image()
+
+    def fit_image(self):
+        if self.source is None or self.contentsRect().isEmpty():
+            return
+        ratio=self.devicePixelRatioF()
+        bounds=self.contentsRect()
+        target=QSize(int(bounds.width()*ratio),int(bounds.height()*ratio))
+        image=self.source.scaled(target,Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        image.setDevicePixelRatio(ratio)
+        self.setPixmap(image)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.fit_image()
+
+
 class ReaderPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.options=Layout()
         self.family='Microsoft YaHei'
+        self.setMinimumHeight(125)
+        self.reset_text()
+
+    def reset_text(self):
         self.title='第一章 章节标题'
         self.paragraphs=['这是正文排版预览。调整字号、行间距和段后距离，可以查看段落布局的变化。',
           '默认首行缩进两个汉字。可以选择只补齐缺失的缩进，也可以统一全部正文段落。',
           '选择字体文件后，预览使用所选字体。Kindle 上的最终显示也会受到设备阅读设置影响。']
-        self.setMinimumHeight(375)
+        self.update()
+
     def paintEvent(self,e):
         p=QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        width=min(self.width()-16,282)
-        rect=QRectF((self.width()-width)/2,5,width,min(self.height()-12,width*1.38))
+        width=min(self.width()-16,450,max(175,(self.height()-12)/1.38))
+        height=min(self.height()-12,width*1.38)
+        rect=QRectF((self.width()-width)/2,(self.height()-height)/2,width,height)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor('#293a35'))
         p.drawRoundedRect(rect,19,19)
         paper=rect.adjusted(13,17,-13,-26)
         p.setBrush(QColor('#f6f3e9'))
         p.drawRoundedRect(paper,5,5)
+        self.draw_page(p,paper)
+        p.setPen(QColor('#b0beb3'))
+        p.setFont(QFont('Segoe UI',8))
+        from .presets import PRESETS
+        title=PRESETS.get(self.options.screen_profile,PRESETS['paperwhite6'])['name'].split(' · ')[0]
+        p.drawText(QRectF(rect.x(),rect.bottom()-24,rect.width(),18),Qt.AlignmentFlag.AlignCenter,title+' / 排版预览')
+
+    def draw_page(self,p,paper,show_title=True):
         p.save()
         p.setClipRect(paper.adjusted(11,12,-11,-12))
         doc=QTextDocument()
@@ -224,11 +269,13 @@ class ReaderPreview(QWidget):
         cursor.setBlockFormat(fmt)
         cf=QTextCharFormat()
         cf.setForeground(QColor('#202923'))
-        cf.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText(self.title,cf)
-        cf.setFontWeight(QFont.Weight.Normal)
-        for text in self.paragraphs:
-            cursor.insertBlock()
+        if show_title:
+            cf.setFontWeight(QFont.Weight.Bold)
+            cursor.insertText(self.title,cf)
+            cf.setFontWeight(QFont.Weight.Normal)
+        for i,text in enumerate(self.paragraphs):
+            if show_title or i:
+                cursor.insertBlock()
             block=QTextBlockFormat()
             block.setTextIndent(0 if self.options.indent_mode=='none' else font.pixelSize()*self.options.indent)
             block.setLineHeight(self.options.line_height*100,QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
@@ -237,13 +284,21 @@ class ReaderPreview(QWidget):
             cursor.setBlockFormat(block)
             cursor.insertText(text,cf)
         p.translate(paper.x()+14,paper.y()+18)
-        doc.drawContents(p)
+        # Stop on a complete line when the window is too short for the next one.
+        doc.documentLayout().documentSize()
+        block=doc.begin()
+        visible_height=0
+        while block.isValid():
+            lines=block.layout()
+            for index in range(lines.lineCount()):
+                line=lines.lineAt(index)
+                bottom=lines.position().y()+line.y()+line.height()
+                if bottom<=paper.height()-30:
+                    visible_height=bottom
+            block=block.next()
+        if visible_height:
+            doc.drawContents(p,QRectF(0,0,doc.textWidth(),visible_height))
         p.restore()
-        p.setPen(QColor('#b0beb3'))
-        p.setFont(QFont('Segoe UI',8))
-        from .presets import PRESETS
-        title=PRESETS.get(self.options.screen_profile,PRESETS['paperwhite6'])['name'].split(' · ')[0]
-        p.drawText(QRectF(rect.x(),rect.bottom()-24,rect.width(),18),Qt.AlignmentFlag.AlignCenter,title+' / 排版预览')
 
 from pathlib import Path as _Path
 _ICON_DIR=_Path(__file__).parent/'assets'
@@ -252,3 +307,8 @@ QCheckBox::indicator:checked,QTableView::indicator:checked {background:#3b8866;b
 QCheckBox::indicator:indeterminate {background:#3b8866;border:1px solid #3b8866;border-radius:3px;image:url("%s");}
 QTableView::indicator {width:16px;height:16px;border:1px solid #a8c1b1;border-radius:3px;background:white;}
 """ % ((_ICON_DIR/'check.svg').as_posix(),(_ICON_DIR/'partial.svg').as_posix())
+
+STYLE += """
+QScrollArea#Options QComboBox::down-arrow,QComboBox#BookFormat::down-arrow,QWidget#StylePane QComboBox::down-arrow {width:11px;height:7px;image:url("%s");}
+QScrollArea#Options QComboBox,QComboBox#BookFormat,QWidget#StylePane QComboBox {padding-right:21px;}
+""" % (_ICON_DIR/'expand-down.svg').as_posix()

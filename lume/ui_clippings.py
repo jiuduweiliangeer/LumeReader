@@ -22,17 +22,23 @@ class ClippingsPanel(QWidget):
         box.setContentsMargins(24,22,24,20)
         box.setSpacing(14)
         box.addWidget(label('摘抄','Title'))
-        box.addWidget(label('按书籍整理 My Clippings 中的划线、笔记与书签','Muted'))
+        self.subtitle=label('按书籍整理 My Clippings 中的划线、笔记与书签','Muted')
+        box.addWidget(self.subtitle)
         panel,header=card()
-        row=QHBoxLayout()
+        self.toolbar=QHBoxLayout()
+        self.toolbar.setSpacing(8)
+        self.import_row=row=QHBoxLayout()
+        self.export_row=QHBoxLayout()
+        self.toolbar.addLayout(self.import_row,1)
+        self.toolbar.addLayout(self.export_row)
+        header.setContentsMargins(14,10,14,10)
         self.device_import=button('从 Kindle 读取',self.import_device,'Primary')
         row.addWidget(self.device_import)
         self.local_import=button('导入 My Clippings.txt…',self.import_local)
         row.addWidget(self.local_import)
         row.addStretch()
         self.total=label('','Badge')
-        row.addWidget(self.total)
-        header.addLayout(row)
+        header.addLayout(self.toolbar)
         box.addWidget(panel)
         split=QSplitter(Qt.Orientation.Horizontal)
         self.splitter=split
@@ -51,6 +57,7 @@ class ClippingsPanel(QWidget):
         right=QWidget();rightbox=QVBoxLayout(right);rightbox.setContentsMargins(0,0,0,0)
         heading=QHBoxLayout()
         self.book_title=label('选择一本书','Section',True)
+        self.book_title.setMaximumHeight(58)
         self.book_title.setStyleSheet('font-size:20px;font-weight:600;color:#2e6148;')
         heading.addWidget(self.book_title,1)
         self.kind=QComboBox()
@@ -83,15 +90,31 @@ class ClippingsPanel(QWidget):
         menu.addAction('Markdown · 通用文本',lambda:self.export('md'))
         menu.addAction('ENEX · 兼容笔记软件',lambda:self.export('enex'))
         self.save_file.setMenu(menu)
-        row.insertWidget(row.count()-1,self.scope)
-        row.insertWidget(row.count()-1,self.transfer)
-        row.insertWidget(row.count()-1,self.save_file)
+        self.export_row.addWidget(self.scope)
+        self.export_row.addWidget(self.transfer)
+        self.export_row.addWidget(self.save_file)
+        self.export_row.addStretch()
+        self.export_row.addWidget(self.total)
+        self.stacked_actions=False
         self.status=label('选择笔记软件后自动匹配格式，或将摘抄保存为文件。','Muted',True)
         box.addWidget(self.status)
         self.search.textChanged.connect(self.refresh)
         self.kind.currentIndexChanged.connect(self.display)
         self.books.currentItemChanged.connect(self.select_book)
         self.refresh()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        stacked=self.width()<990
+        if stacked==self.stacked_actions:
+            return
+        self.stacked_actions=stacked
+        if stacked:
+            self.toolbar.setDirection(QHBoxLayout.Direction.TopToBottom)
+            self.import_row.addWidget(self.total)
+        else:
+            self.toolbar.setDirection(QHBoxLayout.Direction.LeftToRight)
+            self.export_row.addWidget(self.total)
 
     def refresh(self):
         query=self.search.text().strip().casefold()
@@ -127,10 +150,12 @@ class ClippingsPanel(QWidget):
         if not selected:
             self.prev_page.setEnabled(False);self.next_page.setEnabled(False);self.page_label.clear()
             self.book_title.setText('摘抄库')
+            self.book_title.setToolTip('')
             message='没有匹配的摘抄，请修改搜索词。' if self.records else '连接 Kindle 后点击“从 Kindle 读取”，或导入 My Clippings.txt。'
             self.reader.setHtml('<html><body style="color:#66796e;"><h2>按书籍查看阅读记录</h2><p>'+message+'</p></body></html>')
             return
         first=selected[0];self.book_title.setText(first.title)
+        self.book_title.setToolTip(first.title)
         query=self.search.text().strip().casefold();kind=self.kind.currentData()
         visible=[c for c in selected if (not kind or c.kind==kind) and
                  (not query or query in (c.title+' '+c.author+' '+c.text).casefold())]

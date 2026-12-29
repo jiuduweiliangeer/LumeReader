@@ -21,6 +21,7 @@ class DeviceBook:
     name: str
     path: str
     size: int
+    revision: str=''
     @property
     def title(self):
         return PurePosixPath(self.name).stem
@@ -47,6 +48,9 @@ def _safe_relative(value):
         raise ConversionError('批注与阅读记录目录不属于可管理书籍。')
     return relative
 
+def _revision(stat):
+    return f'{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}:{stat.st_mtime_ns}'
+
 def _usb_path(device,book):
     root=Path(device.path).resolve(strict=True)
     relative=_safe_relative(book.path)
@@ -58,7 +62,8 @@ def _usb_path(device,book):
     resolved=candidate.resolve(strict=True)
     if root not in resolved.parents or not resolved.is_file() or not _book_file(resolved.name):
         raise ConversionError('文件不在当前 Kindle 的书籍目录内。')
-    if resolved.stat().st_size!=book.size:
+    stat=resolved.stat()
+    if stat.st_size!=book.size or (book.revision and _revision(stat)!=book.revision):
         raise ConversionError('设备书籍已变化，请刷新书架后重试。')
     return resolved
 
@@ -78,7 +83,7 @@ def _mtp_tree(session,content,folder,progress):
                 if not name.startswith('.') and not name.casefold().endswith('.sdr'):
                     pending.append((item['id'],relative+'/'))
             elif _book_file(name):
-                books.append(DeviceBook(item['id'],name,relative,item['size']))
+                books.append(DeviceBook(item['id'],name,relative,item['size'],item.get('revision','')))
         progress(f'正在读取 Kindle 书架 · 已发现 {len(books)} 本')
     return books
 
@@ -108,7 +113,8 @@ def list_books(device,progress=None):
                 path=Path(directory)/name
                 if _book_file(name) and not path.is_symlink():
                     relative=path.relative_to(root).as_posix()
-                    books.append(DeviceBook(relative,name,relative,path.stat().st_size))
+                    stat=path.stat()
+                    books.append(DeviceBook(relative,name,relative,stat.st_size,_revision(stat)))
         usage=shutil.disk_usage(root)
         free,total=usage.free,usage.total
     else:
@@ -127,6 +133,7 @@ def _mtp_validate(session,content,folder,book):
             if not item.get('is_folder'): raise ConversionError('设备目录已变化。')
             parent=item['id']
     if (item['id']!=book.id or item['size']!=book.size or item.get('is_folder')
+            or (book.revision and book.revision!=item.get('revision'))
             or not _book_file(item['name'])):
         raise ConversionError('设备书籍已变化，请刷新书架后重试。')
     return item
@@ -238,7 +245,11 @@ def remove_books(device,books,backup_dir,progress=None):
                     content.Delete(0,collection,ctypes.pointer(errors))
                     try:
                         session.item(content,book.id)
-                    except session.com.COMError:
+                    except session.com.COMError as error:
+                        # Disconnection and access errors are not deletion receipts.
+                        code=getattr(error,'hresult',None)
+                        if code is not None and (code & 0xffffffff) not in (0x80070002,0x80070490):
+                            raise ConversionError('无法确认是否已删除，请重新连接后刷新书架。') from error
                         removed(book)
                     else:
                         raise ConversionError('Kindle 未确认删除，请刷新书架查看。')
@@ -247,7 +258,7 @@ def remove_books(device,books,backup_dir,progress=None):
                 path=_usb_path(device,book)
                 if backing_up and digest(path)!=records[index]['sha256']:
                     raise ConversionError('设备书籍已变化，停止删除。')
-                path.unlink()
+                _usb_path(device,book).unlink()
                 removed(book)
     except Exception as exc:
         message=f'{exc}\n已移除 {len(receipt["removed"])} 本。'

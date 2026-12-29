@@ -29,9 +29,13 @@ class Layout:
     kfx_mode: str = 'auto'
     screen_profile: str = 'paperwhite6'
     pdf_mode: str = 'auto'
+    txt_mode: str = 'smart'
+    verify_output: bool = True
 
     def validate(self):
         from .presets import PRESETS
+        if self.txt_mode not in ('smart','deep','original','blank'):
+            raise ConversionError('无效的 TXT 排版模式。')
         if self.pdf_mode not in ('auto','reflow','pages'):
             raise ConversionError('无效的 PDF 导入方式。')
         if self.screen_profile not in PRESETS:
@@ -104,6 +108,7 @@ class Book:
     cover_href: str = ''
     device_asin: str = ''
     device_cdetype: str = 'PDOC'
+    txt_merged_lines: int = 0
 
     def __post_init__(self):
         # XPath smart strings inherit str but Ion requires plain Python strings.
@@ -125,6 +130,7 @@ class Result:
     seconds: float
     size: int
     warnings: list[str] = field(default_factory=list)
+    sha256: str = ''
 
 class Context:
     def __init__(self, progress=None, cancelled=None):
