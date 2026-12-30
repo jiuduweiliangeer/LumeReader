@@ -61,6 +61,9 @@ class MainWindow(StyleControls,UpgradeControls,DeviceWorkspace,QMainWindow):
         self.build_history()
         self.build_clippings()
         self.build_settings()
+        from .ui_reading import ReadingPanel
+        self.reading = ReadingPanel(self)
+        self.stack.addWidget(self.reading)
         self._layout_key=None
         self.adapt_workspace()
         self.kindlegen.editingFinished.connect(self.compiler_changed)
@@ -221,6 +224,8 @@ class MainWindow(StyleControls,UpgradeControls,DeviceWorkspace,QMainWindow):
         for index in range(self.stack.count()):
             box=self.stack.widget(index).layout()
             inset=max(margin,settings_gutter) if index==3 else margin
+            if self.stack.widget(index) is self.reading:
+                inset=max(margin,(available-1320)//2)
             box.setContentsMargins(inset,gap,inset,gap)
             box.setSpacing(gap)
             self.stack.widget(index).subtitle.setVisible(not compact)

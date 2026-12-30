@@ -16,13 +16,17 @@ class Navigation(QFrame):
         self.box.addWidget(self.brand)
         self.subtitle=label('电子书工具','Muted');self.box.addWidget(self.subtitle)
         self.box.addSpacing(26)
-        self.titles=['书籍工作台','已完成','摘抄','设置与帮助']
+        self.titles=['书籍工作台','已完成','摘抄','设置与帮助','阅读统计']
         self.buttons=[]
-        for i,(title,icon) in enumerate(zip(self.titles,('books','history','clippings','settings'))):
+        for i,(title,icon) in enumerate(zip(self.titles,('books','history','clippings','settings','reading'))):
             b=button(title,lambda checked=False,index=i:owner.switch(index),'Nav')
             b.setCheckable(True);b.setIcon(QIcon(str(APP_ROOT/'lume/assets'/('nav-'+icon+'.svg'))))
             b.setIconSize(QSize(20,20));b.setMinimumHeight(44)
-            b.setToolTip(title);b.setAccessibleName(title);self.box.addWidget(b);self.buttons.append(b)
+            b.setToolTip(title);b.setAccessibleName(title)
+            self.buttons.append(b)
+        # Keep the existing page indices and show settings last.
+        for index in (0,1,2,4,3):
+            self.box.addWidget(self.buttons[index])
         self.box.addStretch()
         self.footer=label('Lume Reader '+__version__,'Muted');self.box.addWidget(self.footer)
         self.toggle=button('',lambda:self.set_collapsed(not self.collapsed),'Quiet')

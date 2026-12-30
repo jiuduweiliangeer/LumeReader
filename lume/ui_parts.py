@@ -309,6 +309,6 @@ QTableView::indicator {width:16px;height:16px;border:1px solid #a8c1b1;border-ra
 """ % ((_ICON_DIR/'check.svg').as_posix(),(_ICON_DIR/'partial.svg').as_posix())
 
 STYLE += """
-QScrollArea#Options QComboBox::down-arrow,QComboBox#BookFormat::down-arrow,QWidget#StylePane QComboBox::down-arrow {width:11px;height:7px;image:url("%s");}
+QWidget#ReadingPanel QComboBox::down-arrow,QScrollArea#Options QComboBox::down-arrow,QComboBox#BookFormat::down-arrow,QWidget#StylePane QComboBox::down-arrow {width:11px;height:7px;image:url("%s");}
 QScrollArea#Options QComboBox,QComboBox#BookFormat,QWidget#StylePane QComboBox {padding-right:21px;}
 """ % (_ICON_DIR/'expand-down.svg').as_posix()

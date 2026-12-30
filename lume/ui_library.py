@@ -243,6 +243,7 @@ class DeviceWorkspace:
         self.device_combo.setEnabled(not self._device_busy and ready and not self._scanning)
         self.device_model.setEnabled(connected and ready and not self._device_busy)
         if hasattr(self,'clippings'):self.clippings.update_actions()
+        if hasattr(self,'reading'):self.reading.update_actions()
         self.refresh_button.setEnabled(not self._device_busy and ready and not self._scanning)
         self.manual_button.setEnabled(not self._device_busy and ready and not self._scanning)
 
@@ -292,6 +293,7 @@ class DeviceWorkspace:
         if current!=self._library_key:
             self._library_key=''
             self.library.set_books({'books':[]})
+            if hasattr(self,'reading'):self.reading.auto_key=''
             if current:
                 self.refresh_library()
                 if not self.sources: self.workspace_tabs.setCurrentIndex(1)
@@ -321,6 +323,7 @@ class DeviceWorkspace:
             self.library.message.setText(message)
             self.device_status.setText('● Kindle 已连接')
             self.update_actions()
+            self.reading.on_connected()
         def failed(message):
             self._device_busy=False
             self._library_key=''
@@ -387,6 +390,7 @@ class DeviceWorkspace:
             self.device_status.setToolTip(message)
             self.update_actions()
             if reload:
+                self.reading.auto_key = ''
                 # Keep the operation receipt visible after the shelf refresh.
                 self.refresh_library()
                 self.library.message.setText(message)

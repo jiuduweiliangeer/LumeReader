@@ -95,5 +95,30 @@ dialog.show()
 app.processEvents()
 assert dialog.grab().save(str(dest/'txt-comparison.png'))
 dialog.reject()
+# A reproducible example unrelated to the local archive or any connected reader.
+from datetime import date,timedelta
+from random import Random
+from lume.reading_stats import Day,Report
+demo=Report(key='demo',name='Kindle Paperwhite · 演示设备',synced='2026-12-28T19:30:00')
+rng=Random(131)
+for i in range(362):
+    if rng.random()<.54:
+        continue
+    day=date(2026,1,1)+timedelta(days=i)
+    minutes=rng.choice([0,0,9,15,20,36,45,56,70,88])
+    demo.days[day]=Day(minutes*60000,minutes*2,{'page'})
+titles=['清晨的书桌','河岸散步','夜航故事','林间来信','冬日车站','沿海小城','旧桥与灯塔','街角书店']
+for i,title in enumerate(titles):
+    minutes=(1470,1182,931,670,535,475,383,270)[i]
+    demo.books.append(dict(title=title,format='KFX',ms=minutes*60000,
+                           words=minutes*(180+i*9),dates=[],last_day='',present=i not in (2,6)))
+window.switch(4)
+window.resize(1330,900)
+window.reading.devices.addItem(demo.name,demo.key)
+window.reading.devices.show()
+window.reading.select_device(report=demo)
+capture('reading.png')
+window.reading.month.setCurrentIndex(12)
+capture('reading-month.png')
 print('Public screenshots generated:',len(list(dest.glob('*.png'))))
 app.quit()

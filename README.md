@@ -6,6 +6,12 @@ Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开
 
 [下载 Windows 安装包](https://github.com/jiuduweiliangeer/LumeReader/releases/latest) · [完整使用说明](docs/USAGE.md) · [构建安装包](docs/BUILD.md) · [开源协议](LICENSE.md)
 
+## v1.3.1 更新
+
+新增 [阅读统计](#阅读统计)。连接 Kindle 后自动同步，拔线后仍可查看累计时长、阅读天数、年度热力图和单本书的阅读记录。支持按书名搜索，区分在架书籍与历史记录。
+
+[查看更新说明与下载 v1.3.1](https://github.com/jiuduweiliangeer/LumeReader/releases/tag/v1.3.1)
+
 ## v1.3.0 更新
 
 - [TXT 智能排版](#txt-智能排版)提供四种模式和原文对照预览，可识别分卷、检查章节编号和重复内容。
@@ -45,14 +51,14 @@ Windows 电子书转换与 Kindle 书架管理工具，使用 Python / PyQt6 开
 
 ## 安装与功能介绍
 
-- Windows 10 / 11，64 位。下载 Release 中的 `LumeReader-1.3.0-Setup-x64.exe` 并运行。
+- Windows 10 / 11，64 位。下载 Release 中的 `LumeReader-1.3.1-Setup-x64.exe` 并运行。
 - 安装包已包含 Python、PyQt6、KindleGen 和转换所需组件，**不用额外安装 Python、Calibre、KindleGen 或 Calibre 插件**。
 - **TXT、EPUB、KFX、PDF、HTML、FB2 之间互转，安装本软件即可使用。**
 - **MOBI / AZW / AZW3 导入后转为上述六种格式，也不需要 KindleGen。**
 - **AZW3 / MOBI 转换使用已内置的 KindleGen，安装软件即可使用。**
 - Kindle Previewer 是可选的桌面预览工具；KFX 转换本身不依赖它。
 
-当前安装包未做代码签名。Release 同时提供 `SHA256SUMS-1.3.0.txt`，可使用 PowerShell 的 `Get-FileHash` 核对文件。
+当前安装包未做代码签名。Release 同时提供 `SHA256SUMS-1.3.1.txt`，可使用 PowerShell 的 `Get-FileHash` 核对文件。
 
 ## 格式与额外依赖
 
@@ -196,11 +202,25 @@ KPW6 默认预设：首行缩进 2 字、行距 1.65、段后距 0.35em，参数
 
 ![已完成记录](docs/images/completed.png)
 
+### 阅读统计
+
+用数据线连接并解锁 Kindle，打开左侧「阅读统计」。软件会在连接后自动同步，也可以点「同步统计」手动刷新。不同 Kindle 的统计分开保存。
+
+- **计时明细** 显示在架书籍、历史记录的时长及最长连续阅读天数。累计时长按设备保留的书籍计时记录汇总，重复同步不会累加，多个版本的记录仍可能重叠。
+- **阅读日历** 中，灰色表示没有记录，浅绿色表示有阅读活动，深绿色表示能估算时长，颜色越深时间越长。点击日期查看当月，悬停查看当天数据，点击「返回全年」或按 Esc 回到热力图。
+- **书籍阅读时长** 按时长从高到低排列，可搜索书名或筛选历史记录。双击书名查看单本详情。
+
+![阅读统计演示](docs/images/reading.png)
+
+[查看月度图表](docs/images/reading-month.png) · [了解统计方法与限制](docs/USAGE.md#阅读统计)
+
 ## 数据与隐私
 
 书籍在本机处理，不上传书籍，不要求账号，不内置遥测。
 
 安装版数据目录为 `%LOCALAPPDATA%\LumeReader`：`output` 保存默认输出，`data` 保存设置与历史，`data/device-backups` 保存设备删除备份，`data/local-trash` 保存已移除的输出。卸载保留这些用户文件。
+
+阅读统计保存在本机数据目录的 reading.sqlite3 中，包含书名、计时、活动日期和翻页时间等信息。分享日志时请勿附带个人数据库。
 
 截图使用自编示例内容与模拟设备列表，不包含真实设备书库、私人字体或测试小说。
 
